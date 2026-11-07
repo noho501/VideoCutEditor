@@ -17,6 +17,10 @@ public final class VideoTimelineView: UIView {
         didSet { overlayView.cuts = cuts }
     }
 
+    public var cutNumberOffset: Int = 0 {
+        didSet { overlayView.cutNumberOffset = cutNumberOffset }
+    }
+
     public var selectedCutIndex: Int? {
         didSet {
             overlayView.selectedIndex = selectedCutIndex
@@ -50,7 +54,7 @@ public final class VideoTimelineView: UIView {
     private let playheadView = UIView()
     private let timeBubble = UILabel()
 
-    private let thumbnailWidth: CGFloat = 72
+    private var thumbnailWidth: CGFloat { pointsPerSecond * 3 }
     private var thumbnailViews: [Int: UIImageView] = [:]
     private var thumbnailTasks: [Int: Task<Void, Never>] = [:]
     private var timelineSpace = TimelineCoordinateSpace(duration: 1, pointsPerSecond: 24, viewportWidth: 1)
@@ -107,7 +111,7 @@ public final class VideoTimelineView: UIView {
     }
 
     public func setCurrentTime(_ time: TimeInterval, animated: Bool = false) {
-        currentTime = timelineSpace.clamped(time)
+        currentTime = min(max(time, 0), duration)
         updateTimeBubble()
         guard bounds.width > 0 else { return }
 
@@ -230,6 +234,9 @@ public final class VideoTimelineView: UIView {
             self.interaction = isDragging
                 ? (handle == .start ? .draggingStartHandle : .draggingEndHandle)
                 : .idle
+            if !isDragging {
+                self.onFinalSeekRequested?(self.currentTime)
+            }
             self.onInteractionChanged?(self.interaction)
         }
     }
@@ -243,11 +250,6 @@ public final class VideoTimelineView: UIView {
             pointsPerSecond: pointsPerSecond,
             viewportWidth: bounds.width
         )
-
-        thumbnailTasks.values.forEach { $0.cancel() }
-        thumbnailTasks.removeAll()
-        thumbnailViews.values.forEach { $0.removeFromSuperview() }
-        thumbnailViews.removeAll()
 
         setNeedsLayout()
         layoutIfNeeded()
@@ -271,7 +273,12 @@ public final class VideoTimelineView: UIView {
     }
 
     private func updateVisibleThumbnails() {
-        guard scrollView.bounds.width > 0, timelineSpace.contentWidth > 0 else { return }
+        guard scrollView.bounds.width > 0, thumbnailsView.bounds.height > 0, timelineSpace.contentWidth > 0 else { return }
+
+        for (index, imageView) in thumbnailViews {
+            let x = CGFloat(index) * thumbnailWidth
+            imageView.frame = CGRect(x: x, y: 0, width: max(0, min(thumbnailWidth, timelineSpace.contentWidth - x)), height: thumbnailsView.bounds.height)
+        }
 
         let visibleMinX = max(0, scrollView.contentOffset.x)
         let visibleMaxX = min(
@@ -289,7 +296,7 @@ public final class VideoTimelineView: UIView {
             thumbnailTasks[index] = nil
         }
 
-        for index in neededIndices where thumbnailViews[index] == nil {
+        for index in neededIndices.sorted() where thumbnailViews[index] == nil {
             let x = CGFloat(index) * thumbnailWidth
             guard x < timelineSpace.contentWidth else { continue }
 
@@ -305,7 +312,7 @@ public final class VideoTimelineView: UIView {
             thumbnailsView.addSubview(imageView)
             thumbnailViews[index] = imageView
 
-            let time = timelineSpace.time(forXPosition: x + thumbnailWidth / 2)
+            let time = min(max(0, duration - 1.0 / 30.0), timelineSpace.time(forXPosition: x + imageView.bounds.width / 2))
             let cacheKey = Int((time * 10).rounded())
             thumbnailTasks[index] = Task { [weak self, weak imageView] in
                 guard let self else { return }
@@ -320,6 +327,7 @@ public final class VideoTimelineView: UIView {
 
 extension VideoTimelineView: UIScrollViewDelegate {
     public func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        isApplyingProgrammaticOffset = false
         interaction = .userScrubbing
         onInteractionChanged?(interaction)
         onScrubbingChanged?(true)

@@ -13,6 +13,9 @@ final class CutOverlayView: UIView, UIGestureRecognizerDelegate {
     var cuts: [VideoCut] = [] {
         didSet { setNeedsLayout() }
     }
+    var cutNumberOffset = 0 {
+        didSet { setNeedsLayout() }
+    }
     var duration: TimeInterval = 1 {
         didSet { setNeedsLayout() }
     }
@@ -30,8 +33,8 @@ final class CutOverlayView: UIView, UIGestureRecognizerDelegate {
     let startHandlePanGesture = UIPanGestureRecognizer()
     let endHandlePanGesture = UIPanGestureRecognizer()
 
-    private let overlayColor = UIColor.systemYellow.withAlphaComponent(0.34)
-    private let selectedOverlayColor = UIColor.systemYellow.withAlphaComponent(0.48)
+    private let dimmedLayer = CAShapeLayer()
+    private var cutLabels: [CATextLayer] = []
     private var cutLayers: [CAShapeLayer] = []
     private let startHandle = HandleView()
     private let endHandle = HandleView()
@@ -41,6 +44,12 @@ final class CutOverlayView: UIView, UIGestureRecognizerDelegate {
         super.init(frame: frame)
         isUserInteractionEnabled = true
         accessibilityIdentifier = "videoCut.timeline.overlay"
+        dimmedLayer.fillColor = UIColor.black.withAlphaComponent(0.55).cgColor
+        layer.addSublayer(dimmedLayer)
+        startHandle.accessibilityLabel = "Cut start"
+        endHandle.accessibilityLabel = "Cut end"
+        startHandlePanGesture.maximumNumberOfTouches = 1
+        endHandlePanGesture.maximumNumberOfTouches = 1
 
         [startHandle, endHandle].forEach {
             $0.isHidden = true
@@ -62,16 +71,41 @@ final class CutOverlayView: UIView, UIGestureRecognizerDelegate {
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
         synchronizeLayers()
+        // Dim only the gaps; preserve the original colors inside every cut.
+        let gaps = UIBezierPath()
+        var cursor: CGFloat = 0
+        for cut in cuts.sorted(by: { $0.startTime < $1.startTime }) {
+            let cutFrame = frame(for: cut)
+            if cutFrame.minX > cursor {
+                gaps.append(UIBezierPath(rect: CGRect(x: cursor, y: 0, width: cutFrame.minX - cursor, height: bounds.height)))
+            }
+            cursor = max(cursor, cutFrame.maxX)
+        }
+        if cursor < bounds.width {
+            gaps.append(UIBezierPath(rect: CGRect(x: cursor, y: 0, width: bounds.width - cursor, height: bounds.height)))
+        }
+        dimmedLayer.path = gaps.cgPath
 
         for (index, cut) in cuts.enumerated() {
             let cutFrame = frame(for: cut)
             let path = UIBezierPath(roundedRect: cutFrame, cornerRadius: 5)
             let layer = cutLayers[index]
             layer.path = path.cgPath
-            layer.fillColor = (index == selectedIndex ? selectedOverlayColor : overlayColor).cgColor
-            layer.strokeColor = (index == selectedIndex ? UIColor.systemYellow : UIColor.clear).cgColor
-            layer.lineWidth = 2
+            layer.fillColor = UIColor.clear.cgColor
+            layer.strokeColor = (index == selectedIndex ? UIColor.systemYellow : UIColor.white).cgColor
+            layer.lineWidth = index == selectedIndex ? 3 : 1.5
+            let label = cutLabels[index]
+            label.string = cutFrame.width >= 88
+                ? String(format: "%d · %.1fs", index + cutNumberOffset + 1, cut.endTime - cut.startTime)
+                : "\(index + cutNumberOffset + 1)"
+            label.frame = CGRect(x: cutFrame.minX + 5, y: 6, width: min(78, max(0, cutFrame.width - 10)), height: 18)
+            label.isHidden = cutFrame.width < 25
+            label.foregroundColor = (index == selectedIndex ? UIColor.black : UIColor.white).cgColor
+            label.backgroundColor = (index == selectedIndex ? UIColor.systemYellow : UIColor.black.withAlphaComponent(0.75)).cgColor
         }
 
         guard let selectedIndex, cuts.indices.contains(selectedIndex) else {
@@ -84,15 +118,15 @@ final class CutOverlayView: UIView, UIGestureRecognizerDelegate {
         let hitWidth: CGFloat = 44
         startHandle.frame = CGRect(
             x: selectedFrame.minX - hitWidth / 2,
-            y: bounds.midY - 22,
+            y: 0,
             width: hitWidth,
-            height: 44
+            height: bounds.height
         )
         endHandle.frame = CGRect(
             x: selectedFrame.maxX - hitWidth / 2,
-            y: bounds.midY - 22,
+            y: 0,
             width: hitWidth,
-            height: 44
+            height: bounds.height
         )
         startHandle.isHidden = false
         endHandle.isHidden = false
@@ -110,7 +144,18 @@ final class CutOverlayView: UIView, UIGestureRecognizerDelegate {
         guard cutLayers.count != cuts.count else { return }
         cutLayers.forEach { $0.removeFromSuperlayer() }
         cutLayers = cuts.map { _ in CAShapeLayer() }
-        cutLayers.forEach { layer.insertSublayer($0, at: 0) }
+        cutLayers.forEach { layer.addSublayer($0) }
+        cutLabels.forEach { $0.removeFromSuperlayer() }
+        cutLabels = cuts.map { _ in
+            let label = CATextLayer()
+            label.fontSize = 11
+            label.alignmentMode = .center
+            label.contentsScale = window?.screen.scale ?? 3
+            label.cornerRadius = 4
+            label.masksToBounds = true
+            layer.addSublayer(label)
+            return label
+        }
     }
 
     @objc private func handleTap(_ recognizer: UITapGestureRecognizer) {
@@ -174,6 +219,7 @@ final class CutOverlayView: UIView, UIGestureRecognizerDelegate {
 @MainActor
 private final class HandleView: UIView {
     private let visualBar = UIView()
+    private let grip = UIView()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -182,6 +228,10 @@ private final class HandleView: UIView {
         visualBar.layer.cornerRadius = 2.5
         visualBar.isUserInteractionEnabled = false
         addSubview(visualBar)
+        grip.backgroundColor = .black
+        grip.layer.cornerRadius = 1
+        grip.isUserInteractionEnabled = false
+        addSubview(grip)
         accessibilityTraits = .adjustable
     }
 
@@ -189,7 +239,8 @@ private final class HandleView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        visualBar.frame = CGRect(x: bounds.midX - 3, y: 4, width: 6, height: bounds.height - 8)
+        visualBar.frame = CGRect(x: bounds.midX - 5, y: 2, width: 10, height: bounds.height - 4)
+        grip.frame = CGRect(x: bounds.midX - 1, y: bounds.midY - 9, width: 2, height: 18)
     }
 
     override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {

@@ -2,6 +2,7 @@ import Foundation
 
 #if canImport(UIKit) && canImport(AVFoundation)
 import UIKit
+import AVKit
 @preconcurrency import AVFoundation
 @preconcurrency import Photos
 
@@ -17,7 +18,6 @@ public final class VideoCutViewController: UIViewController {
         case idle
         case playing
         case userScrubbing
-        case previewingFinal
         case exporting
     }
 
@@ -25,15 +25,8 @@ public final class VideoCutViewController: UIViewController {
     private let playerLayer = AVPlayerLayer()
     private var timeObserver: Any?
     private var interactionState: InteractionState = .idle
-    private var previewCuts: [VideoCut] = []
-    private var previewCutIndex = 0
-    private var isAdvancingFinalPreview = false
     private var transitionSettings = VideoTransitionSettings()
     private var previewBuildTask: Task<Void, Never>?
-    private var previewItemStatusObservation: NSKeyValueObservation?
-    private var isUsingFinalPreviewItem = false
-    private var finalPreviewDuration: TimeInterval = 0
-    private var finalPreviewURL: URL?
     private var pendingScrubTime: TimeInterval?
     private var scrubSeekInFlight = false
     private var scrubSeekGeneration = 0
@@ -46,8 +39,6 @@ public final class VideoCutViewController: UIViewController {
     private var timelineView: VideoTimelineView?
     private let addCutButton = UIButton(type: .system)
     private let previewButton = UIButton(type: .system)
-    private let zoomOutButton = UIButton(type: .system)
-    private let zoomInButton = UIButton(type: .system)
     private let transitionButton = UIButton(type: .system)
     private let transitionDurationSlider = UISlider()
     private let transitionDurationLabel = UILabel()
@@ -85,11 +76,6 @@ public final class VideoCutViewController: UIViewController {
         removeTimeObserver()
         timelineView?.cancelThumbnailLoading()
         previewBuildTask?.cancel()
-        previewItemStatusObservation?.invalidate()
-        if let finalPreviewURL {
-            VideoCutFileManager.remove(finalPreviewURL)
-            self.finalPreviewURL = nil
-        }
         if interactionState == .exporting {
             exporter.cancel()
         }
@@ -101,7 +87,6 @@ public final class VideoCutViewController: UIViewController {
         timelineView?.coordinateInteractivePopGesture(
             navigationController?.interactivePopGestureRecognizer
         )
-        updateZoomButtons()
     }
 
     public override func viewDidLayoutSubviews() {
@@ -111,7 +96,14 @@ public final class VideoCutViewController: UIViewController {
     }
 
     private func setupUI() {
+        overrideUserInterfaceStyle = .dark
         view.backgroundColor = UIColor(red: 0.025, green: 0.045, blue: 0.055, alpha: 1)
+        let navigationAppearance = UINavigationBarAppearance()
+        navigationAppearance.configureWithOpaqueBackground()
+        navigationAppearance.backgroundColor = view.backgroundColor
+        navigationAppearance.titleTextAttributes = [.foregroundColor: UIColor.white]
+        navigationItem.standardAppearance = navigationAppearance
+        navigationItem.scrollEdgeAppearance = navigationAppearance
         navigationItem.title = "Cut Highlights"
         navigationItem.leftBarButtonItem = UIBarButtonItem(title: "Cancel", style: .plain, target: self, action: #selector(cancelTapped))
 
@@ -184,7 +176,7 @@ public final class VideoCutViewController: UIViewController {
             transitionControls.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -12),
             addCutButton.topAnchor.constraint(equalTo: transitionControls.bottomAnchor, constant: 8),
             addCutButton.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 12),
-            previewButton.trailingAnchor.constraint(lessThanOrEqualTo: safe.trailingAnchor, constant: -12),
+            previewButton.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -12),
             cutsTableView.topAnchor.constraint(equalTo: addCutButton.bottomAnchor, constant: 8),
             cutsTableView.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 12),
             cutsTableView.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -12),
@@ -207,7 +199,7 @@ public final class VideoCutViewController: UIViewController {
             transitionControls.trailingAnchor.constraint(equalTo: timelineContainer.trailingAnchor),
             addCutButton.topAnchor.constraint(equalTo: transitionControls.bottomAnchor, constant: 8),
             addCutButton.leadingAnchor.constraint(equalTo: timelineContainer.leadingAnchor),
-            previewButton.trailingAnchor.constraint(lessThanOrEqualTo: timelineContainer.trailingAnchor),
+            previewButton.trailingAnchor.constraint(equalTo: timelineContainer.trailingAnchor),
             cutsTableView.topAnchor.constraint(equalTo: addCutButton.bottomAnchor, constant: 8),
             cutsTableView.leadingAnchor.constraint(equalTo: timelineContainer.leadingAnchor),
             cutsTableView.trailingAnchor.constraint(equalTo: timelineContainer.trailingAnchor),
@@ -215,18 +207,10 @@ public final class VideoCutViewController: UIViewController {
         ]
 
         NSLayoutConstraint.activate([
-            timelineContainer.heightAnchor.constraint(equalToConstant: 72),
+            timelineContainer.heightAnchor.constraint(equalToConstant: 90),
             transitionControls.heightAnchor.constraint(equalToConstant: 44),
             addCutButton.heightAnchor.constraint(equalToConstant: 48),
             addCutButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 112),
-            zoomOutButton.centerYAnchor.constraint(equalTo: addCutButton.centerYAnchor),
-            zoomOutButton.trailingAnchor.constraint(equalTo: zoomInButton.leadingAnchor, constant: -8),
-            zoomOutButton.widthAnchor.constraint(equalToConstant: 44),
-            zoomOutButton.heightAnchor.constraint(equalToConstant: 44),
-            zoomInButton.centerYAnchor.constraint(equalTo: addCutButton.centerYAnchor),
-            zoomInButton.trailingAnchor.constraint(equalTo: previewButton.leadingAnchor, constant: -8),
-            zoomInButton.widthAnchor.constraint(equalToConstant: 44),
-            zoomInButton.heightAnchor.constraint(equalToConstant: 44),
             previewButton.centerYAnchor.constraint(equalTo: addCutButton.centerYAnchor),
             previewButton.heightAnchor.constraint(equalToConstant: 44),
             previewButton.widthAnchor.constraint(equalToConstant: 44),
@@ -287,6 +271,8 @@ public final class VideoCutViewController: UIViewController {
             for: .monospacedDigitSystemFont(ofSize: 15, weight: .semibold)
         )
         timeLabel.adjustsFontForContentSizeCategory = true
+        timeLabel.adjustsFontSizeToFitWidth = true
+        timeLabel.minimumScaleFactor = 0.6
         timeLabel.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(timeLabel)
 
@@ -319,6 +305,7 @@ public final class VideoCutViewController: UIViewController {
 
         previewButton.configuration = .bordered()
         previewButton.configuration?.image = UIImage(systemName: "play.rectangle")
+        previewButton.accessibilityLabel = "Preview all cuts"
         previewButton.configuration?.baseForegroundColor = .white
         previewButton.configuration?.cornerStyle = .capsule
         previewButton.layer.borderColor = UIColor.white.withAlphaComponent(0.2).cgColor
@@ -328,8 +315,6 @@ public final class VideoCutViewController: UIViewController {
         previewButton.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(previewButton)
 
-        configureZoomButton(zoomOutButton, imageName: "minus.magnifyingglass", action: #selector(zoomOutTapped))
-        configureZoomButton(zoomInButton, imageName: "plus.magnifyingglass", action: #selector(zoomInTapped))
     }
 
     private func configureTransitionControls() {
@@ -396,21 +381,6 @@ public final class VideoCutViewController: UIViewController {
         transitionDurationLabel.alpha = enabled ? 1 : 0.45
     }
 
-    private func configureZoomButton(_ button: UIButton, imageName: String, action: Selector) {
-        var configuration = UIButton.Configuration.bordered()
-        configuration.image = UIImage(
-            systemName: imageName,
-            withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .medium)
-        )
-        configuration.baseForegroundColor = .white
-        configuration.cornerStyle = .capsule
-        configuration.contentInsets = NSDirectionalEdgeInsets(top: 10, leading: 10, bottom: 10, trailing: 10)
-        button.configuration = configuration
-        button.addTarget(self, action: action, for: .touchUpInside)
-        button.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(button)
-    }
-
     private func configurePlayer() {
         player.replaceCurrentItem(with: AVPlayerItem(asset: asset))
         playerLayer.player = player
@@ -460,8 +430,21 @@ public final class VideoCutViewController: UIViewController {
             }
             self.updatePlayButton()
         }
-        timeline.onZoomChanged = { [weak self] _ in
-            self?.updateZoomButtons()
+        timeline.onSelectedCutUpdated = { [weak self] cut in
+            guard let self, let index = self.timelineView?.selectedCutIndex,
+                  self.cuts.indices.contains(index) else { return }
+            self.cuts[index] = cut
+            self.cutsTableView.reloadRows(at: [IndexPath(row: index, section: 0)], with: .none)
+        }
+        timeline.onInteractionChanged = { [weak self] interaction in
+            guard let self else { return }
+            if interaction != .idle {
+                self.player.pause()
+                self.interactionState = .userScrubbing
+            } else {
+                self.interactionState = .idle
+            }
+            self.updatePlayButton()
         }
         timeline.onSelectedCutChanged = { [weak self] index in self?.showEditor(for: index) }
         timelineContainer.addSubview(timeline)
@@ -487,22 +470,31 @@ public final class VideoCutViewController: UIViewController {
         }
     }
 
-    private func showEditor(for index: Int) {
-        guard cuts.indices.contains(index) else { return }
+    private func showEditor(for index: Int, draft: VideoCut? = nil) {
+        guard draft != nil || cuts.indices.contains(index) else { return }
         timelineView?.selectedCutIndex = index
-        timelineView?.scrollToCut(index: index, animated: true)
+        timelineView?.scrollToCut(index: index, animated: false)
+        finishScrubSeek(at: draft?.startTime ?? cuts[index].startTime)
+        interactionState = .idle
         player.pause()
         updatePlayButton()
 
         let editor = CutDetailViewController(
             asset: asset,
-            cut: cuts[index],
+            cut: draft ?? cuts[index],
             cutIndex: index,
-            totalCount: cuts.count
+            totalCount: cuts.count + (draft == nil ? 0 : 1),
+            isAdding: draft != nil
         )
+        editor.onSave = { [weak self] cut in
+            guard let self else { return }
+            self.cuts.append(cut)
+            self.refreshData()
+        }
         editor.onCutChanged = { [weak self] updatedCut in
             guard let self, self.cuts.indices.contains(index) else { return }
             self.cuts[index] = updatedCut
+            self.finishScrubSeek(at: updatedCut.startTime)
             self.timelineView?.updateCut(at: index, with: updatedCut)
             self.cutsTableView.reloadRows(
                 at: [IndexPath(row: index, section: 0)],
@@ -525,8 +517,6 @@ public final class VideoCutViewController: UIViewController {
     }
 
     @objc private func playPauseTapped() {
-        previewCuts = []
-        isAdvancingFinalPreview = false
         if player.timeControlStatus == .playing {
             player.pause()
             interactionState = .idle
@@ -555,27 +545,34 @@ public final class VideoCutViewController: UIViewController {
         }
         guard end > start else { return }
 
-        cuts.append(VideoCut(startTime: start, endTime: end))
-        let newIndex = cuts.count - 1
-        refreshData()
-        timelineView?.selectedCutIndex = newIndex
-        timelineView?.scrollToCut(index: newIndex, animated: true)
-        showEditor(for: newIndex)
+        showEditor(for: cuts.count, draft: VideoCut(startTime: start, endTime: end))
     }
 
     @objc private func previewFinalTapped() {
-        let duration = CMTimeGetSeconds(asset.duration)
-        let selectedCuts = VideoCutValidator.normalizedCuts(cuts, duration: duration)
+        let selectedCuts = VideoCutValidator.normalizedCuts(cuts, duration: CMTimeGetSeconds(asset.duration))
         guard !selectedCuts.isEmpty else {
             presentAlert(title: "Nothing to Preview", message: "Add at least one valid cut first.")
             return
         }
 
         player.pause()
+        scrubSeekGeneration += 1
+        pendingScrubTime = nil
+        scrubSeekInFlight = false
+        player.currentItem?.cancelPendingSeeks()
+        interactionState = .idle
+        updatePlayButton()
         previewBuildTask?.cancel()
         previewButton.isEnabled = false
+        previewButton.configuration?.showsActivityIndicator = true
+        let settings = transitionSettings
         previewBuildTask = Task { [weak self] in
             guard let self else { return }
+            defer {
+                self.previewButton.isEnabled = true
+                self.previewButton.configuration?.showsActivityIndicator = false
+                self.previewBuildTask = nil
+            }
             do {
                 let clips = selectedCuts.map { cut in
                     TransitionClip(
@@ -586,90 +583,34 @@ public final class VideoCutViewController: UIViewController {
                         )
                     )
                 }
-                let result = try await TransitionCompositionBuilder.build(
-                    clips: clips,
-                    settings: self.transitionSettings
-                )
+                let result = try await TransitionCompositionBuilder.build(clips: clips, settings: settings)
                 try Task.checkCancellation()
-
+                guard self.view.window != nil, self.presentedViewController == nil else { return }
+                // Flatten transition tracks to a broadly supported playback format.
+                // Keep the preview player independent from source-time editing.
                 let previewURL = try VideoCutFileManager.makeOutputURL()
                 do {
-                    try await Self.renderPreview(
-                        result,
-                        outputURL: previewURL
-                    )
+                    try await Self.renderPreview(result, outputURL: previewURL)
+                    try Task.checkCancellation()
                 } catch {
                     VideoCutFileManager.remove(previewURL)
                     throw error
                 }
-                if Task.isCancelled {
+                guard self.view.window != nil, self.presentedViewController == nil else {
                     VideoCutFileManager.remove(previewURL)
-                    throw CancellationError()
+                    return
                 }
-
-                if let previousURL = self.finalPreviewURL {
-                    VideoCutFileManager.remove(previousURL)
-                }
-                self.finalPreviewURL = previewURL
-                let item = AVPlayerItem(url: previewURL)
-                self.previewItemStatusObservation?.invalidate()
-                self.previewItemStatusObservation = item.observe(
-                    \.status,
-                    options: [.initial, .new]
-                ) { [weak self, weak item] _, _ in
-                    Task { @MainActor in
-                        guard let self, let item else { return }
-                        switch item.status {
-                        case .readyToPlay:
-                            self.previewItemStatusObservation?.invalidate()
-                            self.previewItemStatusObservation = nil
-                            guard self.interactionState == .previewingFinal else { return }
-                            self.player.play()
-                            self.updatePlayButton()
-                        case .failed:
-                            self.previewItemStatusObservation?.invalidate()
-                            self.previewItemStatusObservation = nil
-                            self.interactionState = .idle
-                            self.presentAlert(
-                                title: "Preview Error",
-                                message: item.error?.localizedDescription
-                                    ?? "The transition preview couldn’t be prepared."
-                            )
-                        case .unknown:
-                            break
-                        @unknown default:
-                            break
-                        }
-                    }
-                }
-                self.player.replaceCurrentItem(with: item)
-                self.isUsingFinalPreviewItem = true
-                self.finalPreviewDuration = result.composition.duration.seconds
-                self.interactionState = .previewingFinal
-                self.updatePlayButton()
+                let preview = CutPreviewViewController()
+                preview.previewURL = previewURL
+                preview.player = AVPlayer(url: previewURL)
+                preview.modalPresentationStyle = .fullScreen
+                self.present(preview, animated: true)
             } catch is CancellationError {
-                // A newer preview request superseded this build.
+                // Leaving the editor cancels preparation.
             } catch {
                 self.presentAlert(title: "Preview Error", message: error.localizedDescription)
             }
-            self.previewButton.isEnabled = true
-            self.previewBuildTask = nil
         }
-    }
-
-    @objc private func zoomOutTapped() {
-        timelineView?.zoomOut()
-        updateZoomButtons()
-    }
-
-    @objc private func zoomInTapped() {
-        timelineView?.zoomIn()
-        updateZoomButtons()
-    }
-
-    private func updateZoomButtons() {
-        zoomOutButton.isEnabled = timelineView?.canZoomOut ?? false
-        zoomInButton.isEnabled = timelineView?.canZoomIn ?? false
     }
 
     @objc private func cancelTapped() {
@@ -758,7 +699,6 @@ public final class VideoCutViewController: UIViewController {
     }
 
     private func requestScrubSeek(to time: TimeInterval) {
-        restoreSourcePlayerIfNeeded(at: time)
         pendingScrubTime = time
         guard !scrubSeekInFlight else { return }
         performNextScrubSeek()
@@ -807,39 +747,12 @@ public final class VideoCutViewController: UIViewController {
     private func refreshPlaybackUI() {
         let playbackTime = currentTime
 
-        if interactionState == .previewingFinal {
-            timeLabel.text = "\(VideoCutFormatting.shortTime(playbackTime)) / \(VideoCutFormatting.shortTime(finalPreviewDuration))"
-            if finalPreviewDuration > 0,
-               playbackTime >= finalPreviewDuration - 0.02 {
-                player.pause()
-                interactionState = .idle
-            }
-            updatePlayButton()
-            return
-        }
-
         let duration = CMTimeGetSeconds(asset.duration)
         timeLabel.text = "\(VideoCutFormatting.shortTime(playbackTime)) / \(VideoCutFormatting.shortTime(duration))"
         if interactionState != .userScrubbing {
             timelineView?.updatePlayhead(currentTime: playbackTime)
         }
         updatePlayButton()
-    }
-
-    private func restoreSourcePlayerIfNeeded(at time: TimeInterval) {
-        guard isUsingFinalPreviewItem else { return }
-        player.pause()
-        previewItemStatusObservation?.invalidate()
-        previewItemStatusObservation = nil
-        player.replaceCurrentItem(with: AVPlayerItem(asset: asset))
-        isUsingFinalPreviewItem = false
-        finalPreviewDuration = 0
-        if let finalPreviewURL {
-            VideoCutFileManager.remove(finalPreviewURL)
-            self.finalPreviewURL = nil
-        }
-        interactionState = .userScrubbing
-        seek(to: time, precise: false)
     }
 
     private func updatePlayButton() {
@@ -977,6 +890,41 @@ extension VideoCutViewController: UITableViewDataSource, UITableViewDelegate {
     }
 }
 
+@MainActor
+private final class CutPreviewViewController: AVPlayerViewController {
+    var previewURL: URL?
+
+    deinit {
+        if let previewURL { VideoCutFileManager.remove(previewURL) }
+    }
+
+    private var statusObservation: NSKeyValueObservation?
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        statusObservation = player?.currentItem?.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in
+            guard item.status == .failed else { return }
+            let message = item.error?.localizedDescription ?? "Unable to play this preview."
+            Task { @MainActor in
+                guard let self, self.presentedViewController == nil else { return }
+                let alert = UIAlertController(title: "Preview Error", message: message, preferredStyle: .alert)
+                alert.addAction(UIAlertAction(title: "Close", style: .default) { [weak self] _ in
+                    self?.dismiss(animated: true)
+                })
+                self.present(alert, animated: true)
+            }
+        }
+        player?.play()
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        player?.pause()
+        statusObservation?.invalidate()
+        statusObservation = nil
+    }
+}
+
 private final class PreviewExportSessionBox: @unchecked Sendable {
     let session: AVAssetExportSession
 
@@ -1009,6 +957,8 @@ private enum PhotoSaveError: LocalizedError {
 private final class CutDetailViewController: UIViewController {
     var onCutChanged: ((VideoCut) -> Void)?
     var onDelete: (() -> Void)?
+    var onSave: ((VideoCut) -> Void)?
+    private let isAdding: Bool
 
     private let asset: AVAsset
     private var cut: VideoCut
@@ -1036,6 +986,7 @@ private final class CutDetailViewController: UIViewController {
     private let timeLabel = UILabel()
     private let timelineContainer = UIView()
     private var timelineView: VideoTimelineView?
+    private let detailScrollView = UIScrollView()
     private let startField = UITextField()
     private let endField = UITextField()
     private let durationLabel = UILabel()
@@ -1044,11 +995,12 @@ private final class CutDetailViewController: UIViewController {
     private var widePreviewHeightConstraint: NSLayoutConstraint?
     private var isUsingWideDetailLayout = false
 
-    init(asset: AVAsset, cut: VideoCut, cutIndex: Int, totalCount: Int) {
+    init(asset: AVAsset, cut: VideoCut, cutIndex: Int, totalCount: Int, isAdding: Bool = false) {
         self.asset = asset
         self.cut = cut
         self.cutIndex = cutIndex
         self.totalCount = totalCount
+        self.isAdding = isAdding
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -1086,17 +1038,26 @@ private final class CutDetailViewController: UIViewController {
     }
 
     private func setupUI() {
+        overrideUserInterfaceStyle = .dark
         view.backgroundColor = UIColor(red: 0.025, green: 0.045, blue: 0.055, alpha: 1)
+        let navigationAppearance = UINavigationBarAppearance()
+        navigationAppearance.configureWithOpaqueBackground()
+        navigationAppearance.backgroundColor = view.backgroundColor
+        navigationAppearance.titleTextAttributes = [.foregroundColor: UIColor.white]
+        navigationItem.standardAppearance = navigationAppearance
+        navigationItem.scrollEdgeAppearance = navigationAppearance
         title = "Cut \(cutIndex + 1) of \(totalCount)"
         navigationItem.rightBarButtonItem = UIBarButtonItem(
-            title: "Delete",
+            title: isAdding ? "Save" : "Delete",
             style: .plain,
             target: self,
-            action: #selector(deleteTapped)
+            action: isAdding ? #selector(saveTapped) : #selector(deleteTapped)
         )
-        navigationItem.rightBarButtonItem?.tintColor = .systemRed
+        navigationItem.rightBarButtonItem?.tintColor = isAdding ? .systemYellow : .systemRed
 
-        let scrollView = UIScrollView()
+        let scrollView = detailScrollView
+        scrollView.keyboardDismissMode = .interactive
+        NotificationCenter.default.addObserver(self, selector: #selector(revealTimeField), name: UIResponder.keyboardDidShowNotification, object: nil)
         let contentView = UIView()
         scrollView.alwaysBounceVertical = true
         scrollView.translatesAutoresizingMaskIntoConstraints = false
@@ -1130,6 +1091,8 @@ private final class CutDetailViewController: UIViewController {
             for: .monospacedDigitSystemFont(ofSize: 15, weight: .semibold)
         )
         timeLabel.adjustsFontForContentSizeCategory = true
+        timeLabel.adjustsFontSizeToFitWidth = true
+        timeLabel.minimumScaleFactor = 0.6
         timeLabel.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(timeLabel)
 
@@ -1167,7 +1130,7 @@ private final class CutDetailViewController: UIViewController {
             scrollView.topAnchor.constraint(equalTo: safe.topAnchor),
             scrollView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             scrollView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            scrollView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            scrollView.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
             contentView.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor),
             contentView.leadingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.leadingAnchor),
             contentView.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor),
@@ -1258,7 +1221,10 @@ private final class CutDetailViewController: UIViewController {
         configureTimeField(endField, placeholder: "End Time")
 
         let titleRow = UIStackView(arrangedSubviews: [heading, durationLabel])
-        titleRow.distribution = .fillEqually
+        titleRow.distribution = .fill
+        titleRow.spacing = 12
+        heading.numberOfLines = 0
+        durationLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         let fields = UIStackView(arrangedSubviews: [
             labeledField(title: "Start Time", field: startField),
             labeledField(title: "End Time", field: endField)
@@ -1284,6 +1250,16 @@ private final class CutDetailViewController: UIViewController {
     private func configureTimeField(_ field: UITextField, placeholder: String) {
         field.placeholder = placeholder
         field.keyboardType = .numbersAndPunctuation
+        field.accessibilityLabel = placeholder
+        field.adjustsFontSizeToFitWidth = true
+        field.minimumFontSize = 16
+        let toolbar = UIToolbar()
+        toolbar.sizeToFit()
+        toolbar.items = [
+            UIBarButtonItem(systemItem: .flexibleSpace),
+            UIBarButtonItem(title: "Done", style: .done, target: self, action: #selector(finishTimeEditing))
+        ]
+        field.inputAccessoryView = toolbar
         field.textColor = .white
         field.font = UIFontMetrics(forTextStyle: .title2).scaledFont(
             for: .monospacedDigitSystemFont(ofSize: 22, weight: .semibold)
@@ -1337,6 +1313,7 @@ private final class CutDetailViewController: UIViewController {
         let timeline = VideoTimelineView(asset: asset)
         timeline.translatesAutoresizingMaskIntoConstraints = false
         timeline.cuts = [cut]
+        timeline.cutNumberOffset = cutIndex
         timeline.selectedCutIndex = 0
         timeline.onSeekRequested = { [weak self] time in
             self?.requestScrubSeek(to: time)
@@ -1384,17 +1361,30 @@ private final class CutDetailViewController: UIViewController {
         timelineView?.cuts = [cut]
         timelineView?.selectedCutIndex = 0
         refreshFields()
-        onCutChanged?(cut)
+        if !isAdding { onCutChanged?(cut) }
     }
 
     private func refreshFields() {
-        startField.text = VideoCutFormatting.shortTime(cut.startTime)
-        endField.text = VideoCutFormatting.shortTime(cut.endTime)
+        startField.text = VideoCutFormatting.preciseTime(cut.startTime)
+        endField.text = VideoCutFormatting.preciseTime(cut.endTime)
         durationLabel.text = String(format: "%.1fs", cut.endTime - cut.startTime)
     }
 
+    @objc private func finishTimeEditing() {
+        view.endEditing(true)
+    }
+
+    @objc private func revealTimeField() {
+        let field = startField.isFirstResponder ? startField : endField
+        guard field.isFirstResponder else { return }
+        view.layoutIfNeeded()
+        detailScrollView.scrollRectToVisible(field.convert(field.bounds, to: detailScrollView).insetBy(dx: 0, dy: -16), animated: true)
+    }
+
     @objc private func timeChanged(_ sender: UITextField) {
-        guard let value = parseTime(sender.text ?? "") else {
+        let originalTime = sender === startField ? cut.startTime : cut.endTime
+        guard sender.text != VideoCutFormatting.preciseTime(originalTime) else { return }
+        guard let value = parseTime(sender.text ?? ""), value.isFinite else {
             refreshFields()
             return
         }
@@ -1421,11 +1411,38 @@ private final class CutDetailViewController: UIViewController {
     }
 
     @objc private func previewTapped() {
-        interactionState = .previewingSegment
-        seek(to: cut.startTime, precise: true)
-        timelineView?.setCurrentTime(cut.startTime)
-        player.play()
-        updatePlayButton()
+        view.endEditing(true)
+        player.pause()
+        interactionState = .idle
+        scrubSeekGeneration += 1
+        pendingScrubTime = nil
+        scrubSeekInFlight = false
+        let generation = scrubSeekGeneration
+        player.currentItem?.cancelPendingSeeks()
+        player.seek(
+            to: CMTime(seconds: cut.startTime, preferredTimescale: 600),
+            toleranceBefore: .zero,
+            toleranceAfter: .zero
+        ) { [weak self] finished in
+            Task { @MainActor in
+                guard let self, finished, generation == self.scrubSeekGeneration,
+                      self.view.window != nil else { return }
+                self.interactionState = .previewingSegment
+                self.timelineView?.setCurrentTime(self.cut.startTime)
+                self.player.play()
+                self.updatePlayButton()
+            }
+        }
+    }
+
+    @objc private func saveTapped() {
+        view.endEditing(true)
+        onSave?(cut)
+        if let navigationController, navigationController.viewControllers.count > 1 {
+            navigationController.popViewController(animated: true)
+        } else {
+            dismiss(animated: true)
+        }
     }
 
     @objc private func deleteTapped() {

@@ -5,12 +5,12 @@ import UIKit
 import AVFoundation
 
 public actor TimelineThumbnailProvider {
-    private let assetURL: URL
+    private let generator: AVAssetImageGenerator
     private let cache = NSCache<NSNumber, UIImage>()
     private let timescale: CMTimeScale = 600
 
     public init(assetURL: URL) {
-        self.assetURL = assetURL
+        self.generator = Self.makeGenerator(assetURL: assetURL)
         cache.countLimit = 96
         cache.totalCostLimit = 24 * 1_024 * 1_024
     }
@@ -24,12 +24,12 @@ public actor TimelineThumbnailProvider {
         }
 
         let requestedTime = CMTime(seconds: max(0, time), preferredTimescale: timescale)
-        let cgImage: CGImage?
-
-        if #available(iOS 16.0, *) {
-            cgImage = await Self.modernImage(at: requestedTime, assetURL: assetURL)
-        } else {
-            cgImage = await Self.legacyImage(at: requestedTime, assetURL: assetURL)
+        // Reuse the decoder instead of opening the asset for every visible tile.
+        let cgImage: CGImage? = await withCheckedContinuation { continuation in
+            generator.generateCGImagesAsynchronously(forTimes: [NSValue(time: requestedTime)]) {
+                _, image, _, result, _ in
+                continuation.resume(returning: result == .succeeded ? image : nil)
+            }
         }
 
         guard !Task.isCancelled, let cgImage else { return nil }
@@ -39,39 +39,17 @@ public actor TimelineThumbnailProvider {
     }
 
     public func cancelPendingRequests() {
-        // The timeline cancels each task that scrolls out of the prefetch window.
+        generator.cancelAllCGImageGeneration()
     }
 
     public func clearCache() {
         cache.removeAllObjects()
     }
 
-    @available(iOS 16.0, *)
-    private nonisolated static func modernImage(
-        at time: CMTime,
-        assetURL: URL
-    ) async -> CGImage? {
-        let generator = makeGenerator(assetURL: assetURL)
-        return try? await generator.image(at: time).image
-    }
-
-    private nonisolated static func legacyImage(
-        at time: CMTime,
-        assetURL: URL
-    ) async -> CGImage? {
-        let generator = makeGenerator(assetURL: assetURL)
-        return await withCheckedContinuation { continuation in
-            generator.generateCGImagesAsynchronously(forTimes: [NSValue(time: time)]) {
-                _, image, _, result, _ in
-                continuation.resume(returning: result == .succeeded ? image : nil)
-            }
-        }
-    }
-
     private nonisolated static func makeGenerator(assetURL: URL) -> AVAssetImageGenerator {
         let generator = AVAssetImageGenerator(asset: AVURLAsset(url: assetURL))
         generator.appliesPreferredTrackTransform = true
-        generator.maximumSize = CGSize(width: 160, height: 90)
+        generator.maximumSize = CGSize(width: 288, height: 288)
         let tolerance = CMTime(seconds: 0.25, preferredTimescale: 600)
         generator.requestedTimeToleranceBefore = tolerance
         generator.requestedTimeToleranceAfter = tolerance
