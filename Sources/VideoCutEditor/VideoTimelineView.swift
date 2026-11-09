@@ -21,6 +21,9 @@ public final class VideoTimelineView: UIView {
         didSet { overlayView.cutNumberOffset = cutNumberOffset }
     }
 
+    /// Select the cut under the playhead during user scrolling without opening its editor.
+    public var automaticallySelectsCutsWhileScrubbing = false
+
     public var selectedCutIndex: Int? {
         didSet {
             overlayView.selectedIndex = selectedCutIndex
@@ -222,6 +225,9 @@ public final class VideoTimelineView: UIView {
         }
         overlayView.onUpdateSelectedCut = { [weak self] cut, handle in
             guard let self else { return }
+            if let index = self.selectedCutIndex, self.cuts.indices.contains(index) {
+                self.cuts[index] = cut
+            }
             self.onSelectedCutUpdated?(cut)
             let time = handle == .start ? cut.startTime : cut.endTime
             self.currentTime = time
@@ -338,6 +344,7 @@ extension VideoTimelineView: UIScrollViewDelegate {
         guard !isApplyingProgrammaticOffset, interaction == .userScrubbing else { return }
 
         currentTime = timelineSpace.time(forContentOffset: scrollView.contentOffset.x)
+        selectCutUnderPlayheadIfNeeded()
         updateTimeBubble()
         onCurrentTimeChanged?(currentTime)
         onSeekRequested?(currentTime)
@@ -357,8 +364,24 @@ extension VideoTimelineView: UIScrollViewDelegate {
         isApplyingProgrammaticOffset = false
     }
 
+    private func selectCutUnderPlayheadIfNeeded() {
+        guard automaticallySelectsCutsWhileScrubbing else { return }
+        // Keep the active cut stable where ranges overlap.
+        if let index = selectedCutIndex, cuts.indices.contains(index),
+           currentTime >= cuts[index].startTime, currentTime < cuts[index].endTime {
+            return
+        }
+        let index = cuts.firstIndex {
+            currentTime >= $0.startTime && currentTime < $0.endTime
+        }
+        if selectedCutIndex != index {
+            selectedCutIndex = index
+        }
+    }
+
     private func finishScrubbing() {
         currentTime = timelineSpace.time(forContentOffset: scrollView.contentOffset.x)
+        selectCutUnderPlayheadIfNeeded()
         interaction = .idle
         onInteractionChanged?(interaction)
         onCurrentTimeChanged?(currentTime)

@@ -189,9 +189,9 @@ final class CutOverlayView: UIView, UIGestureRecognizerDelegate {
 
             switch handle {
             case .start:
-                cut.startTime = min(max(0, cut.startTime + deltaTime), cut.endTime - 0.1)
+                cut.startTime = min(max(0, cut.startTime + deltaTime), cut.endTime - VideoCut.minimumEditingDuration)
             case .end:
-                cut.endTime = max(min(duration, cut.endTime + deltaTime), cut.startTime + 0.1)
+                cut.endTime = max(min(duration, cut.endTime + deltaTime), cut.startTime + VideoCut.minimumEditingDuration)
             }
 
             cuts[selectedIndex] = cut

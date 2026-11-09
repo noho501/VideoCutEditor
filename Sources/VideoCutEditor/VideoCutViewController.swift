@@ -410,6 +410,7 @@ public final class VideoCutViewController: UIViewController {
         let timeline = VideoTimelineView(asset: asset)
         timeline.translatesAutoresizingMaskIntoConstraints = false
         timeline.cuts = cuts
+        timeline.automaticallySelectsCutsWhileScrubbing = true
         timeline.selectedCutIndex = nil
         timeline.onSeekRequested = { [weak self] time in
             self?.requestScrubSeek(to: time)
@@ -446,7 +447,7 @@ public final class VideoCutViewController: UIViewController {
             }
             self.updatePlayButton()
         }
-        timeline.onSelectedCutChanged = { [weak self] index in self?.showEditor(for: index) }
+        // Tapping a timeline cut selects its handles; only a table row opens detail.
         timelineContainer.addSubview(timeline)
         NSLayoutConstraint.activate([
             timeline.topAnchor.constraint(equalTo: timelineContainer.topAnchor),
@@ -458,7 +459,16 @@ public final class VideoCutViewController: UIViewController {
     }
 
     private func normalizeCuts() {
-        cuts = VideoCutValidator.clampedCuts(cuts, duration: CMTimeGetSeconds(asset.duration))
+        let duration = CMTimeGetSeconds(asset.duration)
+        guard duration.isFinite, duration >= VideoCut.minimumEditingDuration else {
+            cuts = []
+            return
+        }
+        cuts = VideoCutValidator.clampedCuts(cuts, duration: duration).map { cut in
+            guard cut.endTime - cut.startTime < VideoCut.minimumEditingDuration else { return cut }
+            let start = min(cut.startTime, duration - VideoCut.minimumEditingDuration)
+            return VideoCut(startTime: start, endTime: start + VideoCut.minimumEditingDuration)
+        }
     }
 
     private func refreshData() {
@@ -529,7 +539,10 @@ public final class VideoCutViewController: UIViewController {
 
     @objc private func addCutTapped() {
         let duration = CMTimeGetSeconds(asset.duration)
-        guard duration.isFinite, duration > 0 else { return }
+        guard duration.isFinite, duration >= VideoCut.minimumEditingDuration else {
+            presentAlert(title: "Video Too Short", message: "A cut must be at least 3 seconds long.")
+            return
+        }
 
         let defaultDuration = min(5, duration)
         let center = timelineView?.currentTime ?? currentTime
@@ -545,7 +558,16 @@ public final class VideoCutViewController: UIViewController {
         }
         guard end > start else { return }
 
-        showEditor(for: cuts.count, draft: VideoCut(startTime: start, endTime: end))
+        player.pause()
+        interactionState = .idle
+        cuts.append(VideoCut(startTime: start, endTime: end))
+        refreshData()
+        let index = cuts.count - 1
+        timelineView?.selectedCutIndex = index
+        timelineView?.setCurrentTime(center)
+        finishScrubSeek(at: center)
+        updatePlayButton()
+        cutsTableView.scrollToRow(at: IndexPath(row: index, section: 0), at: .bottom, animated: true)
     }
 
     @objc private func previewFinalTapped() {
@@ -1391,9 +1413,9 @@ private final class CutDetailViewController: UIViewController {
         let duration = CMTimeGetSeconds(asset.duration)
         var updatedCut = cut
         if sender === startField {
-            updatedCut.startTime = max(0, min(updatedCut.endTime - 0.1, value))
+            updatedCut.startTime = max(0, min(updatedCut.endTime - VideoCut.minimumEditingDuration, value))
         } else {
-            updatedCut.endTime = min(duration, max(updatedCut.startTime + 0.1, value))
+            updatedCut.endTime = min(duration, max(updatedCut.startTime + VideoCut.minimumEditingDuration, value))
         }
         apply(updatedCut)
         seek(to: sender === startField ? updatedCut.startTime : updatedCut.endTime)
