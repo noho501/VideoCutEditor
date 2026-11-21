@@ -24,12 +24,9 @@ import Testing
         VideoCut(startTime: 5, endTime: 10)
     ]
 
-    let ranges = VideoCutValidator.normalizedCuts(cuts, duration: 20)
+    let ranges = VideoCutValidator.clampedCuts(cuts, duration: 20)
 
-    #expect(ranges == [
-        VideoCut(startTime: 5, endTime: 10),
-        VideoCut(startTime: 15, endTime: 18)
-    ])
+    #expect(ranges == cuts)
 }
 
 @Test func clampedCutsPreserveDistinctSourceOfTruthEntries() {
@@ -58,6 +55,28 @@ import Testing
         VideoCut(startTime: 0, endTime: 2),
         VideoCut(startTime: 9, endTime: 10)
     ])
+}
+
+@Test func playbackRangesPreserveOverlapAdjacencyDuplicatesAndListOrder() {
+    let cuts = [
+        VideoCut(startTime: 8, endTime: 12),
+        VideoCut(startTime: 3, endTime: 8),
+        VideoCut(startTime: 6, endTime: 10),
+        VideoCut(startTime: 6, endTime: 10),
+        VideoCut(startTime: .nan, endTime: 5),
+        VideoCut(startTime: 15, endTime: 40)
+    ]
+
+    let ranges = VideoCutValidator.clampedCuts(cuts, duration: 20)
+
+    #expect(ranges == [
+        VideoCut(startTime: 8, endTime: 12),
+        VideoCut(startTime: 3, endTime: 8),
+        VideoCut(startTime: 6, endTime: 10),
+        VideoCut(startTime: 6, endTime: 10),
+        VideoCut(startTime: 15, endTime: 20)
+    ])
+    #expect(ranges.reduce(0) { $0 + $1.endTime - $1.startTime } == 22)
 }
 
 @Test func clampedCutsSupportMoreThanFiftyDistinctEntries() {

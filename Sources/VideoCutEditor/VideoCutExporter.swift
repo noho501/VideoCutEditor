@@ -79,7 +79,7 @@ public final class VideoCutExporter {
                 progress(0)
                 let asset = AVURLAsset(url: sourceURL)
                 let duration = try await asset.load(.duration).seconds
-                let selectedCuts = VideoCutValidator.normalizedCuts(
+                let selectedCuts = VideoCutValidator.clampedCuts(
                     cuts,
                     duration: duration
                 )
