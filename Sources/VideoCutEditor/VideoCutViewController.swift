@@ -507,6 +507,36 @@ public final class VideoCutViewController: UIViewController {
         }
     }
 
+    private func deleteCut(at index: Int) {
+        guard cuts.indices.contains(index) else { return }
+        let previousSelection = timelineView?.selectedCutIndex
+
+        cuts.remove(at: index)
+        timelineView?.cuts = cuts
+
+        // Keep the timeline selection pointing at the same cut after removal.
+        if let previousSelection {
+            if previousSelection == index {
+                timelineView?.selectedCutIndex = nil
+            } else if previousSelection > index {
+                timelineView?.selectedCutIndex = previousSelection - 1
+            }
+        }
+
+        if let button = navigationItem.rightBarButtonItem?.customView as? UIButton {
+            button.configuration?.title = "Done (\(cuts.count))"
+        }
+
+        cutsTableView.performBatchUpdates({
+            cutsTableView.deleteRows(at: [IndexPath(row: index, section: 0)], with: .automatic)
+        }, completion: { [weak self] _ in
+            guard let self else { return }
+            // Refresh remaining rows so their numbering ("1.", "2.", ...) stays correct.
+            self.cutsTableView.reloadData()
+            self.synchronizeSelectedCell(self.timelineView?.selectedCutIndex, scroll: false)
+        })
+    }
+
     private func synchronizeSelectedCell(_ index: Int?, scroll: Bool) {
         guard let index, cuts.indices.contains(index) else {
             if let selectedRow = cutsTableView.indexPathForSelectedRow {
@@ -1006,6 +1036,23 @@ extension VideoCutViewController: UITableViewDataSource, UITableViewDelegate {
 
     public func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         selectedHigligh(for: indexPath.row)
+    }
+
+    // Swipe left (trailing edge) to delete a cut.
+    public func tableView(
+        _ tableView: UITableView,
+        trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath
+    ) -> UISwipeActionsConfiguration? {
+        guard cuts.indices.contains(indexPath.row) else { return nil }
+        let deleteAction = UIContextualAction(style: .destructive, title: "Delete") { [weak self] _, _, completion in
+            self?.deleteCut(at: indexPath.row)
+            completion(true)
+        }
+        deleteAction.image = UIImage(systemName: "trash")
+        deleteAction.backgroundColor = .systemRed
+        let configuration = UISwipeActionsConfiguration(actions: [deleteAction])
+        configuration.performsFirstActionWithFullSwipe = true
+        return configuration
     }
 }
 
