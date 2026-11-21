@@ -31,7 +31,7 @@ public final class VideoCutViewController: UIViewController {
     private struct PreviewCache {
         let cuts: [VideoCut]
         let settings: VideoTransitionSettings
-        let file: PreviewFile
+        let composition: TransitionComposition
     }
     private var previewCache: PreviewCache?
     private var pendingScrubTime: TimeInterval?
@@ -623,9 +623,8 @@ public final class VideoCutViewController: UIViewController {
         interactionState = .idle
         updatePlayButton()
         let settings = transitionSettings
-        if let cache = previewCache, cache.cuts == selectedCuts, cache.settings == settings,
-           FileManager.default.fileExists(atPath: cache.file.url.path) {
-            presentPreview(cache.file)
+        if let cache = previewCache, cache.cuts == selectedCuts, cache.settings == settings {
+            presentPreview(cache.composition)
             return
         }
         previewCache = nil
@@ -649,21 +648,16 @@ public final class VideoCutViewController: UIViewController {
                 }
                 let result = try await TransitionCompositionBuilder.build(clips: clips, settings: settings)
                 try Task.checkCancellation()
-                guard self?.canPresentPreview(requestID) == true else { return }
-                let file = try PreviewFile()
-                // Keep rendered-file compatibility, but reuse it for unchanged inputs.
-                try await Self.renderPreview(result, outputURL: file.url) { [weak self] progress in
-                    Task { @MainActor in
-                        guard let self, self.previewRequestID == requestID else { return }
-                        self.progressView.progress = progress
-                        self.previewProgressLabel.text = "Preparing Preview · \(Int(progress * 100))%"
-                    }
-                }
-                try Task.checkCancellation()
+                // Play the composition directly: no render-to-file step, so the
+                // preview starts as soon as the composition is built.
                 guard let self, self.canPresentPreview(requestID) else { return }
-                self.previewCache = PreviewCache(cuts: selectedCuts, settings: settings, file: file)
+                self.previewCache = PreviewCache(
+                    cuts: selectedCuts,
+                    settings: settings,
+                    composition: result
+                )
                 self.finishPreviewPreparation(requestID)
-                self.presentPreview(file)
+                self.presentPreview(result)
             } catch {
                 guard !Task.isCancelled, let self, self.canPresentPreview(requestID) else { return }
                 self.finishPreviewPreparation(requestID)
@@ -678,10 +672,13 @@ public final class VideoCutViewController: UIViewController {
             && navigationController?.isBeingDismissed != true
     }
 
-    private func presentPreview(_ file: PreviewFile) {
+    private func presentPreview(_ composition: TransitionComposition) {
+        let item = AVPlayerItem(asset: composition.composition)
+        item.videoComposition = composition.videoComposition
+        item.audioMix = composition.audioMix
+        item.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero) { _ in }
         let preview = CutPreviewViewController()
-        preview.previewFile = file
-        preview.player = AVPlayer(url: file.url)
+        preview.player = AVPlayer(playerItem: item)
         preview.modalPresentationStyle = .fullScreen
         present(preview, animated: true)
     }
@@ -697,6 +694,8 @@ public final class VideoCutViewController: UIViewController {
         navigationItem.rightBarButtonItem?.isEnabled = !preparing
         progressContainer.isHidden = !preparing
         previewProgressLabel.isHidden = !preparing
+        // Building the composition has no measurable progress; export reuses this bar.
+        progressView.isHidden = preparing
         cancelExportButton.setTitle(preparing ? "Cancel Preview" : "Cancel Export", for: .normal)
         if preparing {
             progressView.progress = 0
@@ -876,81 +875,6 @@ public final class VideoCutViewController: UIViewController {
         )
     }
 
-    private nonisolated static func renderPreview(
-        _ result: TransitionComposition,
-        outputURL: URL,
-        progress: @escaping @Sendable (Float) -> Void
-    ) async throws {
-        try Task.checkCancellation()
-        let preset = AVAssetExportPreset1280x720
-        guard let session = AVAssetExportSession(
-            asset: result.composition,
-            presetName: preset
-        ) ?? AVAssetExportSession(
-            asset: result.composition,
-            presetName: AVAssetExportPresetHighestQuality
-        ) else {
-            throw VideoCutExporter.ExportError.cannotCreateExportSession
-        }
-        guard session.supportedFileTypes.contains(.mp4) else {
-            throw VideoCutExporter.ExportError.unsupportedOutputType
-        }
-
-        session.videoComposition = result.videoComposition
-        session.audioMix = result.audioMix
-        session.shouldOptimizeForNetworkUse = true
-        VideoCutFileManager.remove(outputURL)
-
-        let progressBox = PreviewExportSessionBox(session)
-        let progressTask = Task {
-            while !Task.isCancelled {
-                progress(progressBox.session.progress)
-                do {
-                    try await Task.sleep(nanoseconds: 150_000_000)
-                } catch {
-                    return
-                }
-            }
-        }
-        defer { progressTask.cancel() }
-
-        if #available(iOS 18.0, *) {
-            try await withTaskCancellationHandler {
-                try Task.checkCancellation()
-                try await session.export(to: outputURL, as: .mp4)
-            } onCancel: {
-                progressBox.cancel()
-            }
-        } else {
-            session.outputURL = outputURL
-            session.outputFileType = .mp4
-            let box = progressBox
-            try await withTaskCancellationHandler {
-                try Task.checkCancellation()
-                try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                    let started = box.startLegacyExport {
-                        switch box.session.status {
-                        case .completed:
-                            continuation.resume()
-                        case .cancelled:
-                            continuation.resume(throwing: CancellationError())
-                        default:
-                            continuation.resume(
-                                throwing: box.session.error
-                                    ?? VideoCutExporter.ExportError.cannotCreateExportSession
-                            )
-                        }
-                    }
-                    if !started {
-                        continuation.resume(throwing: CancellationError())
-                    }
-                }
-            } onCancel: {
-                box.cancel()
-            }
-        }
-    }
-
     private func saveExportToPhotos(_ url: URL) async throws {
         let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
         switch status {
@@ -1038,10 +962,10 @@ extension VideoCutViewController: UITableViewDataSource, UITableViewDelegate {
         selectedHigligh(for: indexPath.row)
     }
 
-    // Swipe left (trailing edge) to delete a cut.
+    // Swipe right (leading edge) to delete a cut.
     public func tableView(
         _ tableView: UITableView,
-        trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath
+        leadingSwipeActionsConfigurationForRowAt indexPath: IndexPath
     ) -> UISwipeActionsConfiguration? {
         guard cuts.indices.contains(indexPath.row) else { return nil }
         let deleteAction = UIContextualAction(style: .destructive, title: "Delete") { [weak self] _, _, completion in
@@ -1058,9 +982,6 @@ extension VideoCutViewController: UITableViewDataSource, UITableViewDelegate {
 
 @MainActor
 private final class CutPreviewViewController: AVPlayerViewController {
-    // Shared with the editor cache; deleting the file waits for both owners.
-    var previewFile: PreviewFile?
-
     private var statusObservation: NSKeyValueObservation?
 
     override func viewDidAppear(_ animated: Bool) {
@@ -1085,45 +1006,6 @@ private final class CutPreviewViewController: AVPlayerViewController {
         player?.pause()
         statusObservation?.invalidate()
         statusObservation = nil
-    }
-}
-
-private final class PreviewFile {
-    let url: URL
-
-    init() throws {
-        url = try VideoCutFileManager.makeOutputURL()
-    }
-
-    deinit {
-        VideoCutFileManager.remove(url)
-    }
-}
-
-private final class PreviewExportSessionBox: @unchecked Sendable {
-    let session: AVAssetExportSession
-    private let lock = NSLock()
-    private var isCancelled = false
-
-    init(_ session: AVAssetExportSession) {
-        self.session = session
-    }
-
-    // Serialize legacy startup and cancellation so cancellation before startup
-    // cannot accidentally leave a newly started export running.
-    func startLegacyExport(completion: @escaping @Sendable () -> Void) -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        guard !isCancelled else { return false }
-        session.exportAsynchronously(completionHandler: completion)
-        return true
-    }
-
-    func cancel() {
-        lock.lock()
-        defer { lock.unlock() }
-        isCancelled = true
-        session.cancelExport()
     }
 }
 
