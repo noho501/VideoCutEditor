@@ -2,6 +2,7 @@ import Foundation
 
 #if canImport(UIKit) && canImport(AVFoundation)
 import UIKit
+import UIKit.UIGestureRecognizerSubclass
 import AVFoundation
 
 @MainActor
@@ -27,6 +28,9 @@ public final class VideoTimelineView: UIView {
     public var selectedCutIndex: Int? {
         didSet {
             overlayView.selectedIndex = selectedCutIndex
+            if oldValue != selectedCutIndex {
+                onSelectionChanged?(selectedCutIndex)
+            }
         }
     }
 
@@ -43,6 +47,8 @@ public final class VideoTimelineView: UIView {
     public var onFinalSeekRequested: ((TimeInterval) -> Void)?
     public var onCurrentTimeChanged: ((TimeInterval) -> Void)?
     public var onScrubbingChanged: ((Bool) -> Void)?
+    /// Reports selection changes from taps, scrubbing, and programmatic selection.
+    public var onSelectionChanged: ((Int?) -> Void)?
     public var onSelectedCutChanged: ((Int) -> Void)?
     public var onSelectedCutUpdated: ((VideoCut) -> Void)?
     public var onInteractionChanged: ((Interaction) -> Void)?
@@ -50,7 +56,7 @@ public final class VideoTimelineView: UIView {
 
     private let duration: TimeInterval
     private let thumbnailProvider: TimelineThumbnailProvider?
-    private let scrollView = UIScrollView()
+    private let scrollView = TimelineScrollView()
     private let contentView = UIView()
     private let thumbnailsView = UIView()
     private let overlayView = CutOverlayView()
@@ -63,6 +69,11 @@ public final class VideoTimelineView: UIView {
     private var timelineSpace = TimelineCoordinateSpace(duration: 1, pointsPerSecond: 24, viewportWidth: 1)
     private var isApplyingProgrammaticOffset = false
     private var hasPerformedInitialLayout = false
+    private var visibleThumbnailRange: ClosedRange<Int>?
+    private var thumbnailLayoutSize: CGSize = .zero
+    private var thumbnailLayoutWidth: CGFloat = 0
+    private var lastScrubPreviewUpdate: CFTimeInterval = 0
+    private var isTouchingTimeline = false
 
     public init(asset: AVAsset) {
         duration = max(CMTimeGetSeconds(asset.duration), 0.1)
@@ -130,7 +141,11 @@ public final class VideoTimelineView: UIView {
     }
 
     public func updatePlayhead(currentTime: TimeInterval) {
-        guard interaction == .idle else { return }
+        guard interaction == .idle,
+              !isTouchingTimeline,
+              !scrollView.isTracking,
+              !scrollView.isDragging,
+              !scrollView.isDecelerating else { return }
         setCurrentTime(currentTime, animated: false)
     }
 
@@ -144,6 +159,10 @@ public final class VideoTimelineView: UIView {
 
     public func scrollToCut(index: Int, animated: Bool) {
         guard cuts.indices.contains(index) else { return }
+        scrollView.stopMomentum()
+        if interaction == .userScrubbing {
+            finishScrubbing()
+        }
         selectedCutIndex = index
         setCurrentTime(cuts[index].startTime, animated: animated)
     }
@@ -165,6 +184,7 @@ public final class VideoTimelineView: UIView {
         thumbnailTasks.removeAll()
         thumbnailViews.values.forEach { $0.removeFromSuperview() }
         thumbnailViews.removeAll()
+        visibleThumbnailRange = nil
         Task { await thumbnailProvider?.cancelPendingRequests() }
         setNeedsLayout()
     }
@@ -174,6 +194,14 @@ public final class VideoTimelineView: UIView {
         clipsToBounds = false
 
         scrollView.delegate = self
+        scrollView.onMomentumInterrupted = { [weak self] in
+            guard let self else { return }
+            // Keep old deceleration callbacks from finalizing the new touch.
+            self.isTouchingTimeline = true
+            self.beginScrubbing()
+        }
+        scrollView.delaysContentTouches = false
+        scrollView.canCancelContentTouches = true
         scrollView.showsHorizontalScrollIndicator = false
         scrollView.alwaysBounceHorizontal = true
         scrollView.alwaysBounceVertical = false
@@ -208,8 +236,29 @@ public final class VideoTimelineView: UIView {
         timeBubble.isAccessibilityElement = true
         addSubview(timeBubble)
 
-        scrollView.panGestureRecognizer.require(toFail: overlayView.startHandlePanGesture)
-        scrollView.panGestureRecognizer.require(toFail: overlayView.endHandlePanGesture)
+        overlayView.scrollingPanGesture = scrollView.panGestureRecognizer
+
+        let touchObserver = TimelineTouchObserver()
+        touchObserver.cancelsTouchesInView = false
+        touchObserver.delaysTouchesBegan = false
+        touchObserver.delaysTouchesEnded = false
+        touchObserver.onTrackingChanged = { [weak self] isTouching in
+            guard let self else { return }
+            self.isTouchingTimeline = isTouching
+            if isTouching {
+                guard self.scrollView.isDecelerating || self.isApplyingProgrammaticOffset
+                        || self.interaction == .userScrubbing else { return }
+                // Momentum was already stopped before UIKit delivered this touch.
+                // Do not set contentOffset here: the new pan may already be tracking it.
+                self.beginScrubbing()
+            } else {
+                // Let UIKit update its pan/deceleration state before finalizing a tap-to-stop.
+                DispatchQueue.main.async { [weak self] in
+                    self?.finishScrubbing()
+                }
+            }
+        }
+        scrollView.addGestureRecognizer(touchObserver)
 
         let pinch = UIPinchGestureRecognizer(target: self, action: #selector(handlePinch(_:)))
         addGestureRecognizer(pinch)
@@ -217,6 +266,12 @@ public final class VideoTimelineView: UIView {
     }
 
     private func configureOverlay() {
+        overlayView.shouldReceiveEditingTouch = { [weak self] in
+            guard let self else { return false }
+            return self.interaction != .userScrubbing
+                && !self.scrollView.isDecelerating
+                && !self.scrollView.isDragging
+        }
         overlayView.duration = duration
         overlayView.pointsPerSecond = pointsPerSecond
         overlayView.onSelectCut = { [weak self] index in
@@ -224,10 +279,9 @@ public final class VideoTimelineView: UIView {
             self?.onSelectedCutChanged?(index)
         }
         overlayView.onUpdateSelectedCut = { [weak self] cut, handle in
-            guard let self else { return }
-            if let index = self.selectedCutIndex, self.cuts.indices.contains(index) {
-                self.cuts[index] = cut
-            }
+            guard let self, let index = self.selectedCutIndex,
+                  self.cuts.indices.contains(index) else { return }
+            self.cuts[index] = cut
             self.onSelectedCutUpdated?(cut)
             let time = handle == .start ? cut.startTime : cut.endTime
             self.currentTime = time
@@ -273,18 +327,15 @@ public final class VideoTimelineView: UIView {
     private func updateTimeBubble() {
         let minutes = Int(currentTime) / 60
         let seconds = currentTime.truncatingRemainder(dividingBy: 60)
-        timeBubble.text = String(format: "%02d:%04.1f", minutes, seconds)
+        let text = String(format: "%02d:%04.1f", minutes, seconds)
+        guard timeBubble.text != text else { return }
+        timeBubble.text = text
         timeBubble.accessibilityLabel = "Current time"
         timeBubble.accessibilityValue = timeBubble.text
     }
 
     private func updateVisibleThumbnails() {
         guard scrollView.bounds.width > 0, thumbnailsView.bounds.height > 0, timelineSpace.contentWidth > 0 else { return }
-
-        for (index, imageView) in thumbnailViews {
-            let x = CGFloat(index) * thumbnailWidth
-            imageView.frame = CGRect(x: x, y: 0, width: max(0, min(thumbnailWidth, timelineSpace.contentWidth - x)), height: thumbnailsView.bounds.height)
-        }
 
         let visibleMinX = max(0, scrollView.contentOffset.x)
         let visibleMaxX = min(
@@ -293,7 +344,25 @@ public final class VideoTimelineView: UIView {
         )
         let firstIndex = max(0, Int(floor(visibleMinX / thumbnailWidth)) - 2)
         let lastIndex = max(firstIndex, Int(ceil(visibleMaxX / thumbnailWidth)) + 2)
-        let neededIndices = Set(firstIndex...lastIndex)
+        let range = firstIndex...lastIndex
+        let layoutChanged = thumbnailLayoutSize != thumbnailsView.bounds.size
+            || thumbnailLayoutWidth != thumbnailWidth
+        guard layoutChanged || visibleThumbnailRange != range else { return }
+        visibleThumbnailRange = range
+        thumbnailLayoutSize = thumbnailsView.bounds.size
+        thumbnailLayoutWidth = thumbnailWidth
+
+        if layoutChanged {
+            for (index, imageView) in thumbnailViews {
+                let x = CGFloat(index) * thumbnailWidth
+                imageView.frame = CGRect(
+                    x: x, y: 0,
+                    width: max(0, min(thumbnailWidth, timelineSpace.contentWidth - x)),
+                    height: thumbnailsView.bounds.height
+                )
+            }
+        }
+        let neededIndices = Set(range)
 
         for (index, imageView) in thumbnailViews where !neededIndices.contains(index) {
             imageView.removeFromSuperview()
@@ -333,7 +402,13 @@ public final class VideoTimelineView: UIView {
 
 extension VideoTimelineView: UIScrollViewDelegate {
     public func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        beginScrubbing()
+    }
+
+    private func beginScrubbing() {
         isApplyingProgrammaticOffset = false
+        lastScrubPreviewUpdate = 0
+        guard interaction != .userScrubbing else { return }
         interaction = .userScrubbing
         onInteractionChanged?(interaction)
         onScrubbingChanged?(true)
@@ -346,8 +421,13 @@ extension VideoTimelineView: UIScrollViewDelegate {
         currentTime = timelineSpace.time(forContentOffset: scrollView.contentOffset.x)
         selectCutUnderPlayheadIfNeeded()
         updateTimeBubble()
-        onCurrentTimeChanged?(currentTime)
-        onSeekRequested?(currentTime)
+        // Keep scrolling native; limit video decoding and external UI work to 30 Hz.
+        let now = CACurrentMediaTime()
+        if now - lastScrubPreviewUpdate >= 1.0 / 30.0 {
+            lastScrubPreviewUpdate = now
+            onCurrentTimeChanged?(currentTime)
+            onSeekRequested?(currentTime)
+        }
     }
 
     public func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
@@ -380,6 +460,13 @@ extension VideoTimelineView: UIScrollViewDelegate {
     }
 
     private func finishScrubbing() {
+        // Deceleration from the previous swipe can end as the next drag begins.
+        // Keep the new drag in control instead of issuing a final seek or enabling playback updates.
+        guard interaction == .userScrubbing,
+              !isTouchingTimeline,
+              !scrollView.isTracking,
+              !scrollView.isDragging,
+              !scrollView.isDecelerating else { return }
         currentTime = timelineSpace.time(forContentOffset: scrollView.contentOffset.x)
         selectCutUnderPlayheadIfNeeded()
         interaction = .idle
@@ -388,5 +475,82 @@ extension VideoTimelineView: UIScrollViewDelegate {
         onFinalSeekRequested?(currentTime)
         onScrubbingChanged?(false)
     }
+}
+
+/// Stops the old motion before UIKit delivers the new touch to its pan recognizer.
+@MainActor
+private final class TimelineScrollView: UIScrollView {
+    var onMomentumInterrupted: (() -> Void)?
+    private var lastInterruptedEventTimestamp: TimeInterval?
+
+    func stopMomentum() {
+        if #available(iOS 17.4, *) {
+            stopScrollingAndZooming()
+        } else {
+            setContentOffset(contentOffset, animated: false)
+        }
+    }
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        guard !isHidden, isUserInteractionEnabled, alpha > 0.01,
+              self.point(inside: point, with: event) else {
+            return super.hitTest(point, with: event)
+        }
+        if let event, event.type == .touches, isDecelerating,
+           event.timestamp != lastInterruptedEventTimestamp {
+            // Hit testing may repeat for one event. Interrupt only once and preserve
+            // the visible position; never toggle the pan recognizer or scrolling.
+            lastInterruptedEventTimestamp = event.timestamp
+            onMomentumInterrupted?()
+            stopMomentum()
+        }
+        return super.hitTest(point, with: event)
+    }
+}
+
+/// Observes touch lifetime without competing with scrolling, trimming, or pinching.
+@MainActor
+private final class TimelineTouchObserver: UIGestureRecognizer {
+    var onTrackingChanged: ((Bool) -> Void)?
+    private var activeTouches: Set<UITouch> = []
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        let wasEmpty = activeTouches.isEmpty
+        activeTouches.formUnion(touches)
+        if wasEmpty {
+            onTrackingChanged?(true)
+            state = .began
+        }
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+        state = .changed
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+        activeTouches.subtract(touches)
+        if activeTouches.isEmpty {
+            onTrackingChanged?(false)
+            state = .ended
+        }
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
+        activeTouches.removeAll()
+        onTrackingChanged?(false)
+        state = .cancelled
+    }
+
+    override func reset() {
+        super.reset()
+        if !activeTouches.isEmpty {
+            activeTouches.removeAll()
+            onTrackingChanged?(false)
+        }
+    }
+
+    override func canPrevent(_ preventedGestureRecognizer: UIGestureRecognizer) -> Bool { false }
+
+    override func canBePrevented(by preventingGestureRecognizer: UIGestureRecognizer) -> Bool { false }
 }
 #endif

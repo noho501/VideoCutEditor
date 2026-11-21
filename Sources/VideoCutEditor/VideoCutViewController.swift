@@ -411,6 +411,16 @@ public final class VideoCutViewController: UIViewController {
         timeline.translatesAutoresizingMaskIntoConstraints = false
         timeline.cuts = cuts
         timeline.automaticallySelectsCutsWhileScrubbing = true
+        timeline.onSelectionChanged = { [weak self] index in
+            guard let self else { return }
+            self.synchronizeSelectedCell(
+                index,
+                scroll: self.timelineView?.interaction != .userScrubbing
+            )
+        }
+        timeline.onSelectedCutChanged = { [weak self] index in
+            self?.showEditor(for: index)
+        }
         timeline.selectedCutIndex = nil
         timeline.onSeekRequested = { [weak self] time in
             self?.requestScrubSeek(to: time)
@@ -428,6 +438,7 @@ public final class VideoCutViewController: UIViewController {
                 self.interactionState = .userScrubbing
             } else {
                 self.interactionState = .idle
+                self.synchronizeSelectedCell(self.timelineView?.selectedCutIndex, scroll: true)
             }
             self.updatePlayButton()
         }
@@ -436,6 +447,7 @@ public final class VideoCutViewController: UIViewController {
                   self.cuts.indices.contains(index) else { return }
             self.cuts[index] = cut
             self.cutsTableView.reloadRows(at: [IndexPath(row: index, section: 0)], with: .none)
+            self.synchronizeSelectedCell(index, scroll: false)
         }
         timeline.onInteractionChanged = { [weak self] interaction in
             guard let self else { return }
@@ -447,7 +459,7 @@ public final class VideoCutViewController: UIViewController {
             }
             self.updatePlayButton()
         }
-        // Tapping a timeline cut selects its handles; only a table row opens detail.
+        // Both timeline taps and table taps select the same cut.
         timelineContainer.addSubview(timeline)
         NSLayoutConstraint.activate([
             timeline.topAnchor.constraint(equalTo: timelineContainer.topAnchor),
@@ -475,8 +487,23 @@ public final class VideoCutViewController: UIViewController {
         normalizeCuts()
         timelineView?.cuts = cuts
         cutsTableView.reloadData()
+        synchronizeSelectedCell(timelineView?.selectedCutIndex, scroll: false)
         if let button = navigationItem.rightBarButtonItem?.customView as? UIButton {
             button.configuration?.title = "Done (\(cuts.count))"
+        }
+    }
+
+    private func synchronizeSelectedCell(_ index: Int?, scroll: Bool) {
+        guard let index, cuts.indices.contains(index) else {
+            if let selectedRow = cutsTableView.indexPathForSelectedRow {
+                cutsTableView.deselectRow(at: selectedRow, animated: false)
+            }
+            return
+        }
+        let indexPath = IndexPath(row: index, section: 0)
+        cutsTableView.selectRow(at: indexPath, animated: false, scrollPosition: .none)
+        if scroll {
+            cutsTableView.scrollToRow(at: indexPath, at: .none, animated: true)
         }
     }
 
@@ -488,42 +515,6 @@ public final class VideoCutViewController: UIViewController {
         interactionState = .idle
         player.pause()
         updatePlayButton()
-
-        let editor = CutDetailViewController(
-            asset: asset,
-            cut: draft ?? cuts[index],
-            cutIndex: index,
-            totalCount: cuts.count + (draft == nil ? 0 : 1),
-            isAdding: draft != nil
-        )
-        editor.onSave = { [weak self] cut in
-            guard let self else { return }
-            self.cuts.append(cut)
-            self.refreshData()
-        }
-        editor.onCutChanged = { [weak self] updatedCut in
-            guard let self, self.cuts.indices.contains(index) else { return }
-            self.cuts[index] = updatedCut
-            self.finishScrubSeek(at: updatedCut.startTime)
-            self.timelineView?.updateCut(at: index, with: updatedCut)
-            self.cutsTableView.reloadRows(
-                at: [IndexPath(row: index, section: 0)],
-                with: .none
-            )
-        }
-        editor.onDelete = { [weak self] in
-            guard let self, self.cuts.indices.contains(index) else { return }
-            self.cuts.remove(at: index)
-            self.refreshData()
-        }
-
-        if let navigationController {
-            navigationController.pushViewController(editor, animated: true)
-        } else {
-            let navigationController = UINavigationController(rootViewController: editor)
-            navigationController.modalPresentationStyle = .fullScreen
-            present(navigationController, animated: true)
-        }
     }
 
     @objc private func playPauseTapped() {
@@ -767,6 +758,7 @@ public final class VideoCutViewController: UIViewController {
     }
 
     private func refreshPlaybackUI() {
+        guard interactionState != .userScrubbing else { return }
         let playbackTime = currentTime
 
         let duration = CMTimeGetSeconds(asset.duration)
@@ -903,11 +895,23 @@ extension VideoCutViewController: UITableViewDataSource, UITableViewDelegate {
         background.strokeWidth = 1
         background.backgroundInsets = NSDirectionalEdgeInsets(top: 2, leading: 0, bottom: 8, trailing: 0)
         cell.backgroundConfiguration = background
+        cell.configurationUpdateHandler = { cell, state in
+            var background = UIBackgroundConfiguration.clear()
+            background.backgroundColor = state.isSelected
+                ? UIColor.systemYellow.withAlphaComponent(0.18)
+                : UIColor.white.withAlphaComponent(0.055)
+            background.cornerRadius = 14
+            background.strokeColor = state.isSelected
+                ? .systemYellow
+                : UIColor.white.withAlphaComponent(0.08)
+            background.strokeWidth = state.isSelected ? 2 : 1
+            background.backgroundInsets = NSDirectionalEdgeInsets(top: 2, leading: 0, bottom: 8, trailing: 0)
+            cell.backgroundConfiguration = background
+        }
         return cell
     }
 
     public func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
-        tableView.deselectRow(at: indexPath, animated: true)
         showEditor(for: indexPath.row)
     }
 }
@@ -1473,6 +1477,9 @@ private final class CutDetailViewController: UIViewController {
     }
 
     private func refreshPlaybackUI() {
+        guard interactionState != .userScrubbing,
+              interactionState != .draggingStartHandle,
+              interactionState != .draggingEndHandle else { return }
         let current = CMTimeGetSeconds(player.currentTime())
         let safeCurrent = current.isFinite ? current : 0
         timeLabel.text = "\(VideoCutFormatting.shortTime(safeCurrent)) / \(VideoCutFormatting.shortTime(CMTimeGetSeconds(asset.duration)))"

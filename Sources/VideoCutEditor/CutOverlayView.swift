@@ -26,9 +26,13 @@ final class CutOverlayView: UIView, UIGestureRecognizerDelegate {
         didSet { setNeedsLayout() }
     }
 
+    /// A touch arriving during timeline momentum belongs to scrolling, not trimming.
+    var shouldReceiveEditingTouch: (() -> Bool)?
     var onSelectCut: ((Int) -> Void)?
     var onUpdateSelectedCut: ((VideoCut, Handle) -> Void)?
     var onHandleDragStateChanged: ((Handle, Bool) -> Void)?
+
+    weak var scrollingPanGesture: UIPanGestureRecognizer?
 
     let startHandlePanGesture = UIPanGestureRecognizer()
     let endHandlePanGesture = UIPanGestureRecognizer()
@@ -57,6 +61,7 @@ final class CutOverlayView: UIView, UIGestureRecognizerDelegate {
         }
 
         let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
+        tap.delegate = self
         addGestureRecognizer(tap)
 
         startHandlePanGesture.addTarget(self, action: #selector(handleStartPan(_:)))
@@ -100,7 +105,7 @@ final class CutOverlayView: UIView, UIGestureRecognizerDelegate {
             layer.lineWidth = index == selectedIndex ? 3 : 1.5
             let label = cutLabels[index]
             label.string = cutFrame.width >= 88
-                ? String(format: "%d · %.1fs", index + cutNumberOffset + 1, cut.endTime - cut.startTime)
+                ? String(format: "%d. [%.1fs]", index + cutNumberOffset + 1, cut.endTime - cut.startTime)
                 : "\(index + cutNumberOffset + 1)"
             label.frame = CGRect(x: cutFrame.minX + 5, y: 6, width: min(78, max(0, cutFrame.width - 10)), height: 18)
             label.isHidden = cutFrame.width < 25
@@ -132,6 +137,21 @@ final class CutOverlayView: UIView, UIGestureRecognizerDelegate {
         endHandle.isHidden = false
         bringSubviewToFront(startHandle)
         bringSubviewToFront(endHandle)
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        shouldReceiveEditingTouch?() ?? true
+    }
+
+    func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer
+    ) -> Bool {
+        // Only an actual handle touch takes priority. Permanent failure dependencies
+        // can hold up a new scroll while an unused handle recognizer is still possible.
+        otherGestureRecognizer === scrollingPanGesture
+            && (gestureRecognizer === startHandlePanGesture || gestureRecognizer === endHandlePanGesture)
+            && gestureRecognizer.numberOfTouches > 0
     }
 
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
