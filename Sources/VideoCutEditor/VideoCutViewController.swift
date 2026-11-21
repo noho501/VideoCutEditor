@@ -141,6 +141,8 @@ public final class VideoCutViewController: UIViewController {
 
         cutsTableView.dataSource = self
         cutsTableView.delegate = self
+        cutsTableView.dragDelegate = self
+        cutsTableView.dragInteractionEnabled = true
         cutsTableView.backgroundColor = .clear
         cutsTableView.separatorStyle = .none
         cutsTableView.rowHeight = 88
@@ -911,7 +913,7 @@ public final class VideoCutViewController: UIViewController {
     }
 }
 
-extension VideoCutViewController: UITableViewDataSource, UITableViewDelegate {
+extension VideoCutViewController: UITableViewDataSource, UITableViewDelegate, UITableViewDragDelegate {
     public func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
         cuts.count
     }
@@ -962,10 +964,10 @@ extension VideoCutViewController: UITableViewDataSource, UITableViewDelegate {
         selectedHigligh(for: indexPath.row)
     }
 
-    // Swipe right (leading edge) to delete a cut.
+    // Swipe left (trailing edge) to delete a cut.
     public func tableView(
         _ tableView: UITableView,
-        leadingSwipeActionsConfigurationForRowAt indexPath: IndexPath
+        trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath
     ) -> UISwipeActionsConfiguration? {
         guard cuts.indices.contains(indexPath.row) else { return nil }
         let deleteAction = UIContextualAction(style: .destructive, title: "Delete") { [weak self] _, _, completion in
@@ -977,6 +979,79 @@ extension VideoCutViewController: UITableViewDataSource, UITableViewDelegate {
         let configuration = UISwipeActionsConfiguration(actions: [deleteAction])
         configuration.performsFirstActionWithFullSwipe = true
         return configuration
+    }
+
+    // MARK: - Drag to reorder (long-press a cell, then drag)
+
+    public func tableView(_ tableView: UITableView, canMoveRowAt indexPath: IndexPath) -> Bool {
+        true
+    }
+
+    public func tableView(
+        _ tableView: UITableView,
+        moveRowAt sourceIndexPath: IndexPath,
+        to destinationIndexPath: IndexPath
+    ) {
+        let source = sourceIndexPath.row
+        let destination = destinationIndexPath.row
+        guard source != destination,
+              cuts.indices.contains(source),
+              cuts.indices.contains(destination) else { return }
+
+        let previousSelection = timelineView?.selectedCutIndex
+        let moved = cuts.remove(at: source)
+        cuts.insert(moved, at: destination)
+        timelineView?.cuts = cuts
+
+        // Keep the selection on the same cut after it (or its neighbours) moved.
+        if let previousSelection {
+            let newSelection: Int
+            if previousSelection == source {
+                newSelection = destination
+            } else if source < previousSelection && previousSelection <= destination {
+                newSelection = previousSelection - 1
+            } else if destination <= previousSelection && previousSelection < source {
+                newSelection = previousSelection + 1
+            } else {
+                newSelection = previousSelection
+            }
+            timelineView?.selectedCutIndex = newSelection
+        }
+    }
+
+    public func tableView(
+        _ tableView: UITableView,
+        itemsForBeginning session: UIDragSession,
+        at indexPath: IndexPath
+    ) -> [UIDragItem] {
+        guard cuts.indices.contains(indexPath.row) else { return [] }
+        let provider = NSItemProvider(object: "Cut \(indexPath.row + 1)" as NSString)
+        let item = UIDragItem(itemProvider: provider)
+        item.localObject = cuts[indexPath.row]
+        return [item]
+    }
+
+    public func tableView(
+        _ tableView: UITableView,
+        dragPreviewParametersForRowAt indexPath: IndexPath
+    ) -> UIDragPreviewParameters? {
+        guard let cell = tableView.cellForRow(at: indexPath) else { return nil }
+        // Match the card shape (the cell background is inset 2pt top / 8pt bottom).
+        let rect = cell.bounds.inset(by: UIEdgeInsets(top: 2, left: 0, bottom: 8, right: 0))
+        let parameters = UIDragPreviewParameters()
+        parameters.visiblePath = UIBezierPath(roundedRect: rect, cornerRadius: 14)
+        return parameters
+    }
+
+    // Reordering is only meaningful inside this list; don't allow dropping into other apps.
+    public func tableView(_ tableView: UITableView, dragSessionIsRestrictedToDraggingApplication session: UIDragSession) -> Bool {
+        true
+    }
+
+    public func tableView(_ tableView: UITableView, dragSessionDidEnd session: UIDragSession) {
+        // Refresh the "1.", "2.", ... numbering now that the order changed.
+        tableView.reloadData()
+        synchronizeSelectedCell(timelineView?.selectedCutIndex, scroll: false)
     }
 }
 
