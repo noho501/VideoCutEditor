@@ -27,6 +27,7 @@ final class VideoMerger {
 
     private var exportSession: AVAssetExportSession?
 
+    /// Merges already-rendered video files (kept for compatibility).
     func mergeVideos(
         videoURLs: [URL],
         outputURL: URL,
@@ -35,9 +36,6 @@ final class VideoMerger {
     ) async throws -> URL {
         guard !videoURLs.isEmpty else {
             throw MergeError.noValidVideo
-        }
-        guard hasEnoughDiskSpace(for: videoURLs) else {
-            throw MergeError.insufficientDiskSpace
         }
 
         var clips: [TransitionClip] = []
@@ -52,14 +50,46 @@ final class VideoMerger {
                 timeRange: CMTimeRange(start: .zero, duration: duration)
             ))
         }
+
+        let requiredBytes = videoURLs.reduce(Int64.zero) { partialResult, url in
+            guard let values = try? url.resourceValues(forKeys: [.fileSizeKey]),
+                  let fileSize = values.fileSize else {
+                return partialResult
+            }
+            return partialResult + Int64(fileSize)
+        }
+
+        return try await mergeClips(
+            clips,
+            outputURL: outputURL,
+            transitionSettings: transitionSettings,
+            estimatedOutputBytes: requiredBytes,
+            progress: progress
+        )
+    }
+
+    /// Builds one composition from the given clips and exports it in a single pass.
+    /// Clips may reference time ranges of a shared source asset, so no intermediate
+    /// segment files are needed.
+    func mergeClips(
+        _ clips: [TransitionClip],
+        outputURL: URL,
+        transitionSettings: VideoTransitionSettings,
+        estimatedOutputBytes: Int64,
+        progress: @escaping @Sendable (Float) -> Void
+    ) async throws -> URL {
         guard !clips.isEmpty else {
             throw MergeError.noValidVideo
+        }
+        guard hasEnoughDiskSpace(requiredBytes: estimatedOutputBytes) else {
+            throw MergeError.insufficientDiskSpace
         }
 
         let result = try await TransitionCompositionBuilder.build(
             clips: clips,
             settings: transitionSettings
         )
+        try Task.checkCancellation()
         VideoCutFileManager.remove(outputURL)
 
         guard let session = AVAssetExportSession(
@@ -74,8 +104,12 @@ final class VideoMerger {
 
         session.videoComposition = result.videoComposition
         session.audioMix = result.audioMix
-        session.shouldOptimizeForNetworkUse = true
-        session.canPerformMultiplePassesOverSourceMediaData = true
+        // The output goes to Photos, not the network, so skip the extra
+        // "optimize for network use" pass.
+        session.shouldOptimizeForNetworkUse = false
+        // Multi-pass re-reads the source media; with cuts taken from one large source
+        // file that is slow, and the output doesn't need the extra quality pass.
+        session.canPerformMultiplePassesOverSourceMediaData = false
         exportSession = session
         defer { exportSession = nil }
 
@@ -88,15 +122,7 @@ final class VideoMerger {
         exportSession = nil
     }
 
-    private func hasEnoughDiskSpace(for videoURLs: [URL]) -> Bool {
-        let requiredBytes = videoURLs.reduce(Int64.zero) { partialResult, url in
-            guard let values = try? url.resourceValues(forKeys: [.fileSizeKey]),
-                  let fileSize = values.fileSize else {
-                return partialResult
-            }
-            return partialResult + Int64(fileSize)
-        }
-
+    private func hasEnoughDiskSpace(requiredBytes: Int64) -> Bool {
         guard let values = try? VideoCutFileManager.baseDirectoryURL.resourceValues(
             forKeys: [.volumeAvailableCapacityForImportantUsageKey]
         ), let availableBytes = values.volumeAvailableCapacityForImportantUsage else {

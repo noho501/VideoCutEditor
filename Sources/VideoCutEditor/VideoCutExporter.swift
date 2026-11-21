@@ -69,11 +69,7 @@ public final class VideoCutExporter {
         exportTask = Task { [weak self] in
             guard let self else { return }
 
-            var segmentURLs: [URL] = []
-            defer {
-                segmentURLs.forEach { VideoCutFileManager.remove($0) }
-                self.exportTask = nil
-            }
+            defer { self.exportTask = nil }
 
             do {
                 progress(0)
@@ -92,30 +88,30 @@ public final class VideoCutExporter {
                     throw ExportError.missingVideoTrack
                 }
 
-                for (index, cut) in selectedCuts.enumerated() {
-                    try Task.checkCancellation()
-                    let segmentURL = try VideoCutFileManager.makeOutputURL()
-                    segmentURLs.append(segmentURL)
-
-                    let baseProgress = Float(index) / Float(selectedCuts.count)
-                    let segmentWeight = 1 / Float(selectedCuts.count)
-                    try await Self.exportSegment(
-                        sourceURL: sourceURL,
-                        cut: cut,
-                        outputURL: segmentURL
-                    ) { value in
-                        progress((baseProgress + value * segmentWeight) * 0.65)
-                    }
+                // One composition straight from the source: every cut becomes a
+                // clip time range, so the video is encoded once instead of twice.
+                let clips = selectedCuts.map { cut in
+                    TransitionClip(
+                        asset: asset,
+                        timeRange: CMTimeRange(
+                            start: CMTime(seconds: cut.startTime, preferredTimescale: 600),
+                            end: CMTime(seconds: cut.endTime, preferredTimescale: 600)
+                        )
+                    )
                 }
 
                 try Task.checkCancellation()
-                let url = try await merger.mergeVideos(
-                    videoURLs: segmentURLs,
+                let url = try await merger.mergeClips(
+                    clips,
                     outputURL: outputURL,
-                    transitionSettings: transitionSettings
-                ) { value in
-                    progress(0.65 + value * 0.35)
-                }
+                    transitionSettings: transitionSettings,
+                    estimatedOutputBytes: Self.estimatedOutputBytes(
+                        sourceURL: sourceURL,
+                        sourceDuration: duration,
+                        cuts: selectedCuts
+                    ),
+                    progress: progress
+                )
 
                 try Task.checkCancellation()
                 progress(1)
@@ -127,87 +123,18 @@ public final class VideoCutExporter {
         }
     }
 
-    private nonisolated static func exportSegment(
+    /// Rough output size: source file size scaled by the fraction of the video kept.
+    private nonisolated static func estimatedOutputBytes(
         sourceURL: URL,
-        cut: VideoCut,
-        outputURL: URL,
-        progress: @escaping @Sendable (Float) -> Void
-    ) async throws {
-        let asset = AVURLAsset(url: sourceURL)
-        guard let session = AVAssetExportSession(
-            asset: asset,
-            presetName: AVAssetExportPresetHighestQuality
-        ) else {
-            throw ExportError.cannotCreateExportSession
-        }
-        guard session.supportedFileTypes.contains(.mp4) else {
-            throw ExportError.unsupportedOutputType
-        }
-
-        VideoCutFileManager.remove(outputURL)
-        session.timeRange = CMTimeRange(
-            start: CMTime(seconds: cut.startTime, preferredTimescale: 600),
-            end: CMTime(seconds: cut.endTime, preferredTimescale: 600)
-        )
-        session.shouldOptimizeForNetworkUse = true
-
-        try await export(session, to: outputURL, progress: progress)
-    }
-
-    private nonisolated static func export(
-        _ session: AVAssetExportSession,
-        to outputURL: URL,
-        progress: @escaping @Sendable (Float) -> Void
-    ) async throws {
-        if #available(iOS 18.0, *) {
-            let states = session.states(updateInterval: 0.1)
-            let progressTask = Task {
-                for await state in states {
-                    guard !Task.isCancelled else { break }
-                    if case .exporting(let value) = state {
-                        progress(Float(value.fractionCompleted))
-                    }
-                }
-            }
-            defer { progressTask.cancel() }
-            try await session.export(to: outputURL, as: .mp4)
-        } else {
-            session.outputURL = outputURL
-            session.outputFileType = .mp4
-            try await legacyExport(session)
-        }
-    }
-
-    private nonisolated static func legacyExport(
-        _ session: AVAssetExportSession
-    ) async throws {
-        let box = ExportSessionBox(session)
-        try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation in
-                box.session.exportAsynchronously {
-                    switch box.session.status {
-                    case .completed:
-                        continuation.resume()
-                    case .cancelled:
-                        continuation.resume(throwing: CancellationError())
-                    default:
-                        continuation.resume(
-                            throwing: box.session.error ?? ExportError.cannotCreateExportSession
-                        )
-                    }
-                }
-            }
-        } onCancel: {
-            box.session.cancelExport()
-        }
-    }
-}
-
-private final class ExportSessionBox: @unchecked Sendable {
-    let session: AVAssetExportSession
-
-    init(_ session: AVAssetExportSession) {
-        self.session = session
+        sourceDuration: TimeInterval,
+        cuts: [VideoCut]
+    ) -> Int64 {
+        guard sourceDuration > 0,
+              let values = try? sourceURL.resourceValues(forKeys: [.fileSizeKey]),
+              let fileSize = values.fileSize else { return 0 }
+        let keptDuration = cuts.reduce(0) { $0 + max(0, $1.endTime - $1.startTime) }
+        let fraction = min(1, keptDuration / sourceDuration)
+        return Int64(Double(fileSize) * fraction)
     }
 }
 #endif
