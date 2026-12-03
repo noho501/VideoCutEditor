@@ -40,18 +40,23 @@ final class CutOverlayView: UIView, UIGestureRecognizerDelegate {
     private let dimmedLayer = CAShapeLayer()
     private var cutLabels: [CATextLayer] = []
     private var cutLayers: [CAShapeLayer] = []
-    private let startHandle = HandleView()
-    private let endHandle = HandleView()
+    private let startHandle: HandleView
+    private let endHandle: HandleView
+    private let configuration: VideoCutEditorConfiguration
+    private var theme: VideoCutEditorTheme { configuration.theme }
     private var activeHandle: Handle?
 
-    override init(frame: CGRect) {
-        super.init(frame: frame)
+    init(configuration: VideoCutEditorConfiguration) {
+        self.configuration = configuration
+        startHandle = HandleView(theme: configuration.theme)
+        endHandle = HandleView(theme: configuration.theme)
+        super.init(frame: .zero)
         isUserInteractionEnabled = true
         accessibilityIdentifier = "videoCut.timeline.overlay"
         dimmedLayer.fillColor = UIColor.black.withAlphaComponent(0.55).cgColor
         layer.addSublayer(dimmedLayer)
-        startHandle.accessibilityLabel = "Cut start"
-        endHandle.accessibilityLabel = "Cut end"
+        startHandle.accessibilityLabel = configuration.strings.cutStart
+        endHandle.accessibilityLabel = configuration.strings.cutEnd
         startHandlePanGesture.maximumNumberOfTouches = 1
         endHandlePanGesture.maximumNumberOfTouches = 1
 
@@ -101,16 +106,16 @@ final class CutOverlayView: UIView, UIGestureRecognizerDelegate {
             let layer = cutLayers[index]
             layer.path = path.cgPath
             layer.fillColor = UIColor.clear.cgColor
-            layer.strokeColor = (index == selectedIndex ? UIColor.systemYellow : UIColor.white).cgColor
+            layer.strokeColor = (index == selectedIndex ? theme.primary : theme.textPrimary).cgColor
             layer.lineWidth = index == selectedIndex ? 3 : 1.5
             let label = cutLabels[index]
             label.string = cutFrame.width >= 88
-                ? String(format: "%d. [%.1fs]", index + cutNumberOffset + 1, cut.endTime - cut.startTime)
+                ? "\(index + cutNumberOffset + 1). [\(configuration.strings.duration(cut.endTime - cut.startTime))]"
                 : "\(index + cutNumberOffset + 1)"
             label.frame = CGRect(x: cutFrame.minX + 5, y: 6, width: min(78, max(0, cutFrame.width - 10)), height: 18)
             label.isHidden = cutFrame.width < 25
-            label.foregroundColor = (index == selectedIndex ? UIColor.black : UIColor.white).cgColor
-            label.backgroundColor = (index == selectedIndex ? UIColor.systemYellow : UIColor.black.withAlphaComponent(0.75)).cgColor
+            label.foregroundColor = (index == selectedIndex ? theme.onPrimary : theme.textPrimary).cgColor
+            label.backgroundColor = (index == selectedIndex ? theme.primary : UIColor.black.withAlphaComponent(0.75)).cgColor
         }
 
         guard let selectedIndex, cuts.indices.contains(selectedIndex) else {
@@ -241,14 +246,14 @@ private final class HandleView: UIView {
     private let visualBar = UIView()
     private let grip = UIView()
 
-    override init(frame: CGRect) {
-        super.init(frame: frame)
+    init(theme: VideoCutEditorTheme) {
+        super.init(frame: .zero)
         isUserInteractionEnabled = true
-        visualBar.backgroundColor = .systemYellow
+        visualBar.backgroundColor = theme.primary
         visualBar.layer.cornerRadius = 2.5
         visualBar.isUserInteractionEnabled = false
         addSubview(visualBar)
-        grip.backgroundColor = .black
+        grip.backgroundColor = theme.onPrimary
         grip.layer.cornerRadius = 1
         grip.isUserInteractionEnabled = false
         addSubview(grip)

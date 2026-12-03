@@ -59,7 +59,9 @@ public final class VideoTimelineView: UIView {
     private let scrollView = TimelineScrollView()
     private let contentView = UIView()
     private let thumbnailsView = UIView()
-    private let overlayView = CutOverlayView()
+    private let overlayView: CutOverlayView
+    private let editorConfiguration: VideoCutEditorConfiguration
+    private var theme: VideoCutEditorTheme { editorConfiguration.theme }
     private let playheadView = UIView()
     private let timeBubble = UILabel()
 
@@ -75,7 +77,9 @@ public final class VideoTimelineView: UIView {
     private var lastScrubPreviewUpdate: CFTimeInterval = 0
     private var isTouchingTimeline = false
 
-    public init(asset: AVAsset) {
+    public init(asset: AVAsset, configuration: VideoCutEditorConfiguration = .init()) {
+        editorConfiguration = configuration
+        overlayView = CutOverlayView(configuration: configuration)
         duration = max(CMTimeGetSeconds(asset.duration), 0.1)
         thumbnailProvider = (asset as? AVURLAsset).map { TimelineThumbnailProvider(assetURL: $0.url) }
         super.init(frame: .zero)
@@ -190,6 +194,8 @@ public final class VideoTimelineView: UIView {
     }
 
     private func setupUI() {
+        // Time progresses left-to-right even when the editor uses a right-to-left language.
+        semanticContentAttribute = .forceLeftToRight
         backgroundColor = .clear
         clipsToBounds = false
 
@@ -215,22 +221,22 @@ public final class VideoTimelineView: UIView {
         contentView.addSubview(thumbnailsView)
         contentView.addSubview(overlayView)
 
-        playheadView.backgroundColor = .white
+        playheadView.backgroundColor = theme.primary
         playheadView.layer.shadowColor = UIColor.black.cgColor
         playheadView.layer.shadowOpacity = 0.5
         playheadView.layer.shadowRadius = 2
         playheadView.isUserInteractionEnabled = false
         addSubview(playheadView)
 
-        timeBubble.backgroundColor = UIColor.secondarySystemBackground.withAlphaComponent(0.96)
-        timeBubble.textColor = .label
+        timeBubble.backgroundColor = theme.surface
+        timeBubble.textColor = theme.textPrimary
         timeBubble.font = UIFontMetrics(forTextStyle: .caption1).scaledFont(
             for: .monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
         )
         timeBubble.textAlignment = .center
         timeBubble.layer.cornerRadius = 7
         timeBubble.layer.borderWidth = 1
-        timeBubble.layer.borderColor = UIColor.separator.cgColor
+        timeBubble.layer.borderColor = theme.textSecondary.withAlphaComponent(0.3).cgColor
         timeBubble.clipsToBounds = true
         timeBubble.adjustsFontForContentSizeCategory = true
         timeBubble.isAccessibilityElement = true
@@ -330,7 +336,7 @@ public final class VideoTimelineView: UIView {
         let text = String(format: "%02d:%04.1f", minutes, seconds)
         guard timeBubble.text != text else { return }
         timeBubble.text = text
-        timeBubble.accessibilityLabel = "Current time"
+        timeBubble.accessibilityLabel = editorConfiguration.strings.currentTime
         timeBubble.accessibilityValue = timeBubble.text
     }
 
@@ -383,7 +389,7 @@ public final class VideoTimelineView: UIView {
             ))
             imageView.contentMode = .scaleAspectFill
             imageView.clipsToBounds = true
-            imageView.backgroundColor = .tertiarySystemFill
+            imageView.backgroundColor = theme.surface
             thumbnailsView.addSubview(imageView)
             thumbnailViews[index] = imageView
 

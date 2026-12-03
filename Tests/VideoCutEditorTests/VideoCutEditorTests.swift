@@ -138,3 +138,37 @@ import Testing
     }
     #expect(FileManager.default.fileExists(atPath: outsideURL.path))
 }
+
+
+#if canImport(UIKit)
+private let editorLanguageCodes = ["en", "vi", "ar", "zh-Hans", "cs", "fr", "de", "hi", "id", "it", "ja", "ko", "ms", "pl", "pt-BR", "ru", "sk", "es", "th", "tr", "uk"]
+
+@Test func everyEditorLanguageHasCompleteTranslations() throws {
+    let englishURL = try #require(Bundle.module.url(forResource: "Localizable", withExtension: "strings", subdirectory: "en.lproj"))
+    let english = try #require(PropertyListSerialization.propertyList(from: Data(contentsOf: englishURL), format: nil) as? [String: String])
+    #expect(english.count == 44)
+    for language in editorLanguageCodes {
+        let url = try #require(Bundle.module.url(forResource: "Localizable", withExtension: "strings", subdirectory: "\(language).lproj"))
+        let values = try #require(PropertyListSerialization.propertyList(from: Data(contentsOf: url), format: nil) as? [String: String])
+        #expect(Set(values.keys) == Set(english.keys))
+        #expect(values.values.allSatisfy { !$0.isEmpty })
+        let strings = VideoCutEditorStrings(language: language)
+        #expect(!strings.cutTitle(2, 10).contains("%"))
+        #expect(!strings.duration(3.5).contains("%"))
+    }
+}
+
+@Test @MainActor func stringKeysUseHostLanguageAndFallback() {
+    let previous = VideoCutEditorLocalization.language
+    defer { VideoCutEditorLocalization.language = previous }
+    VideoCutEditorLocalization.language = "vi"
+    #expect("preview".localized == "Xem trước")
+    let editor = VideoCutEditorConfiguration(language: "vi")
+    VideoCutEditorLocalization.language = "en"
+    #expect("preview".localized == "Preview")
+    #expect(editor.strings.preview == "Xem trước")
+    VideoCutEditorLocalization.language = "unsupported"
+    #expect("preview".localized == "Preview")
+    #expect("missing.key".localized == "missing.key")
+}
+#endif

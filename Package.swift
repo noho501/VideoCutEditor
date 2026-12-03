@@ -3,6 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "VideoCutEditor",
+    defaultLocalization: "en",
     platforms: [
         .iOS(.v15)
     ],
@@ -15,6 +16,8 @@ let package = Package(
     targets: [
         .target(
             name: "VideoCutEditor",
+            // Localizable.strings is bundled with the library, not the host app.
+            resources: [.process("Resources")],
             swiftSettings: [
                 .enableUpcomingFeature("ApproachableConcurrency"),
             ]

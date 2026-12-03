@@ -10,6 +10,10 @@ final class MainViewController: UIViewController {
     private let openEditorButton = UIButton(type: .system)
     private let clearFilesButton = UIButton(type: .system)
     private let statusLabel = UILabel()
+    private let languageButton = UIButton(type: .system)
+    private var editorLanguage = "vi"
+    private let supportedLanguages = ["en", "vi", "ar", "zh-Hans", "cs", "fr", "de", "hi", "id", "it", "ja", "ko", "ms", "pl", "pt-BR", "ru", "sk", "es", "th", "tr", "uk"]
+    private let themeControl = UISegmentedControl(items: ["Yellow / Dark", "Blue / Light"])
 
     private var selectedVideoURL: URL?
     private var demoCuts: [VideoCut] = []
@@ -38,7 +42,15 @@ final class MainViewController: UIViewController {
         statusLabel.textAlignment = .center
         statusLabel.text = "No video selected"
 
-        let stack = UIStackView(arrangedSubviews: [selectVideoButton, openEditorButton, clearFilesButton, statusLabel])
+        languageButton.configuration = .bordered()
+        languageButton.showsMenuAsPrimaryAction = true
+        languageButton.accessibilityLabel = "Editor language"
+        updateLanguageMenu()
+        themeControl.selectedSegmentIndex = 0
+        themeControl.accessibilityLabel = "Editor theme"
+        let stack = UIStackView(arrangedSubviews: [
+            languageButton, themeControl, selectVideoButton, openEditorButton, clearFilesButton, statusLabel
+        ])
         stack.axis = .vertical
         stack.spacing = 16
         stack.translatesAutoresizingMaskIntoConstraints = false
@@ -103,9 +115,46 @@ final class MainViewController: UIViewController {
         }
     }
 
+
+    private func updateLanguageMenu() {
+        languageButton.configuration?.title = Locale(identifier: editorLanguage).localizedString(forIdentifier: editorLanguage)
+        languageButton.menu = UIMenu(children: supportedLanguages.map { language in
+            UIAction(title: Locale(identifier: language).localizedString(forIdentifier: language) ?? language, state: language == editorLanguage ? .on : .off) { [weak self] _ in
+                self?.editorLanguage = language
+                self?.updateLanguageMenu()
+            }
+        })
+    }
+
+    /// Translations are provided by the library; the app only selects a language and theme.
+    private func makeEditorConfiguration() -> VideoCutEditorConfiguration {
+        let theme: VideoCutEditorTheme
+        if themeControl.selectedSegmentIndex == 1 {
+            theme = VideoCutEditorTheme(
+                primary: .systemBlue,
+//                onPrimary: .white,
+//                background: .systemBackground,
+//                surface: .secondarySystemBackground,
+                textPrimary: .white,
+//                textSecondary: .secondaryLabel,
+//                interfaceStyle: .light
+            )
+        } else {
+            theme = VideoCutEditorTheme()
+        }
+        // In a real app: VideoCutEditorLocalization.language = Cache.shared.language.rawValue
+        VideoCutEditorLocalization.language = editorLanguage
+        openEditorButton.setTitle("title".localized, for: .normal)
+        return VideoCutEditorConfiguration(language: editorLanguage, theme: theme)
+    }
+
     private func openEditor() {
         guard let selectedVideoURL else { return }
-        let editor = VideoCutViewController(videoURL: selectedVideoURL, cuts: demoCuts)
+        let editor = VideoCutViewController(
+            videoURL: selectedVideoURL,
+            cuts: demoCuts,
+            configuration: makeEditorConfiguration()
+        )
         editor.onExportCompleted = { [weak self] outputURL in
             self?.playResult(url: outputURL)
         }
