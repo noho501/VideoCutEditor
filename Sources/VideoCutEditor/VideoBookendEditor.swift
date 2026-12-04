@@ -21,6 +21,8 @@ final class VideoBookendEditor: UIViewController, PHPickerViewControllerDelegate
     private var compactConstraints: [NSLayoutConstraint] = []
     private var wideConstraints: [NSLayoutConstraint] = []
     private var usesWideLayout = false
+    private weak var activeTextField: UITextField?
+    private var lastScrollViewport = CGSize.zero
     private var playing = true
     private weak var playbackButton: UIButton?
     private weak var loopButton: UIButton?
@@ -30,6 +32,8 @@ final class VideoBookendEditor: UIViewController, PHPickerViewControllerDelegate
     private var importKind = "Logo"
     private var colorChange: ((VideoBookendColor) -> Void)?
     private var thumbnailTasks: [Task<Void, Never>] = []
+    private var disclosureSummaries: [String: UILabel] = [:]
+    private var disclosureButtons: [String: UIButton] = [:]
     private var templateButtons: [VideoBookendTemplate: UIButton] = [:]
 
     init(configuration: VideoBookendConfiguration?, isIntro: Bool, outputSize: CGSize, editor: VideoCutEditorConfiguration) {
@@ -151,8 +155,8 @@ final class VideoBookendEditor: UIViewController, PHPickerViewControllerDelegate
             scroll.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
             controls.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 16),
             controls.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -24),
-            controls.leadingAnchor.constraint(equalTo: scroll.frameLayoutGuide.leadingAnchor, constant: 16),
-            controls.trailingAnchor.constraint(equalTo: scroll.frameLayoutGuide.trailingAnchor, constant: -16),
+            controls.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor, constant: 16),
+            controls.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor, constant: -16),
             controls.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: -32)
         ])
         buildControls()
@@ -170,6 +174,10 @@ final class VideoBookendEditor: UIViewController, PHPickerViewControllerDelegate
             NSLayoutConstraint.deactivate(wide ? compactConstraints : wideConstraints)
             NSLayoutConstraint.activate(wide ? wideConstraints : compactConstraints)
         }
+        if scroll.bounds.size != lastScrollViewport {
+            lastScrollViewport = scroll.bounds.size
+            revealFocusedField()
+        }
     }
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
@@ -181,13 +189,19 @@ final class VideoBookendEditor: UIViewController, PHPickerViewControllerDelegate
         updatePreview()
     }
     @objc private func revealFocusedField() {
-        view.layoutIfNeeded()
         func focused(in view: UIView) -> UIView? {
             if view.isFirstResponder { return view }
             return view.subviews.lazy.compactMap { focused(in: $0) }.first
         }
-        if let field = focused(in: controls) {
-            scroll.scrollRectToVisible(field.convert(field.bounds, to: scroll).insetBy(dx: 0, dy: -12), animated: true)
+        if let field = activeTextField ?? focused(in: controls) as? UITextField {
+            let rect = field.convert(field.bounds, to: scroll).insetBy(dx: 0, dy: -16)
+            let visibleTop = scroll.contentOffset.y + scroll.adjustedContentInset.top
+            let visibleBottom = scroll.contentOffset.y + scroll.bounds.height - scroll.adjustedContentInset.bottom
+            var offset = scroll.contentOffset
+            if rect.maxY > visibleBottom { offset.y += rect.maxY - visibleBottom }
+            if rect.minY < visibleTop { offset.y -= visibleTop - rect.minY }
+            offset.y = max(-scroll.adjustedContentInset.top, offset.y)
+            scroll.setContentOffset(offset, animated: false)
         }
     }
     @objc private func cancel() { dismiss(animated: true) }
@@ -253,6 +267,8 @@ final class VideoBookendEditor: UIViewController, PHPickerViewControllerDelegate
             cover.accessibilityLabel = text(title)
             cover.accessibilityValue = summary.map(text)
             cover.addAction(toggle, for: .touchUpInside)
+            disclosureSummaries[title] = detail
+            disclosureButtons[title] = cover
             header.addSubview(cover)
             NSLayoutConstraint.activate([
                 cover.topAnchor.constraint(equalTo: header.topAnchor),
@@ -269,6 +285,11 @@ final class VideoBookendEditor: UIViewController, PHPickerViewControllerDelegate
         separator.heightAnchor.constraint(equalToConstant: 0.5).isActive = true
         controls.addArrangedSubview(separator)
     }
+    private func updateSummary(_ title: String, value: String) {
+        disclosureSummaries[title]?.text = text(value)
+        disclosureButtons[title]?.accessibilityValue = text(value)
+    }
+
     private func row(_ views: [UIView]) -> UIStackView {
         let row = UIStackView(arrangedSubviews: views); row.spacing = 8; row.distribution = .fillEqually
         return row
@@ -327,6 +348,15 @@ final class VideoBookendEditor: UIViewController, PHPickerViewControllerDelegate
         f.leftView = UIView(frame: CGRect(x: 0, y: 0, width: 10, height: 1))
         f.leftViewMode = .always
         f.clearButtonMode = .whileEditing
+        f.returnKeyType = .done
+        f.addAction(UIAction { [weak f] _ in f?.resignFirstResponder() }, for: .editingDidEndOnExit)
+        f.addAction(UIAction { [weak self, weak f] _ in
+            self?.activeTextField = f
+            self?.revealFocusedField()
+        }, for: .editingDidBegin)
+        f.addAction(UIAction { [weak self, weak f] _ in
+            if self?.activeTextField === f { self?.activeTextField = nil }
+        }, for: .editingDidEnd)
         f.addAction(UIAction { [weak self, weak f] _ in action(f?.text ?? ""); self?.updatePreview() }, for: .editingChanged)
         f.heightAnchor.constraint(equalToConstant: 44).isActive = true
         let heading = label(title)
@@ -350,7 +380,7 @@ final class VideoBookendEditor: UIViewController, PHPickerViewControllerDelegate
         ])
         return scroll
     }
-    private func visualChoice(_ title: String, config: VideoBookendConfiguration, selected: Bool, animated: Bool = false, action: @escaping () -> Void) -> UIButton {
+    private func visualChoice(_ title: String, config: VideoBookendConfiguration, selected: Bool, animated: Bool = false, placeholderSymbol: String? = nil, action: @escaping () -> Void) -> UIButton {
         let b = button(title) {}
         b.addAction(UIAction { [weak self, weak b] _ in
             guard let self, let b else { return }
@@ -377,6 +407,9 @@ final class VideoBookendEditor: UIViewController, PHPickerViewControllerDelegate
         b.layer.borderColor = selected ? editor.theme.primary.cgColor : editor.theme.textSecondary.withAlphaComponent(0.3).cgColor; b.layer.borderWidth = selected ? 2 : 0.5; b.layer.cornerRadius = 10
         let task = Task { [weak b] in
             let image = await Task.detached(priority: .utility) {
+                if let placeholderSymbol {
+                    return UIImage(systemName: placeholderSymbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 28, weight: .regular))
+                }
                 let renderer = VideoBookendRenderer(configuration: config, size: CGSize(width: 78, height: 44))
                 if animated {
                     let frames = (0..<16).compactMap { renderer.thumbnail(at: Double($0) * config.duration / 16) }
@@ -395,6 +428,8 @@ final class VideoBookendEditor: UIViewController, PHPickerViewControllerDelegate
         thumbnailTasks.removeAll()
         controls.arrangedSubviews.forEach { $0.removeFromSuperview() }
         templateButtons.removeAll()
+        disclosureSummaries.removeAll()
+        disclosureButtons.removeAll()
         let templates = VideoBookendTemplate.allCases.map { template -> UIView in
             var c = VideoBookendConfiguration(template: template)
             c.primaryColor = template == .sportsDynamic ? VideoBookendColor(editor.theme.primary) : nil
@@ -431,8 +466,9 @@ final class VideoBookendEditor: UIViewController, PHPickerViewControllerDelegate
         let backgrounds = VideoBookendBackground.allCases.map { type -> UIView in
             var c = draft; c.background = type
             c.title.isVisible = false; c.subtitle.isVisible = false; c.logoData = nil
-            let card = visualChoice(type.rawValue, config: c, selected: draft.background == type) { [weak self] in
+            let card = visualChoice(type.rawValue, config: c, selected: draft.background == type, placeholderSymbol: type == .image && draft.backgroundImageData == nil ? "photo.badge.plus" : nil) { [weak self] in
                 self?.draft.background = type
+                self?.updateSummary("Background Settings", value: type.rawValue)
                 if type == .image && self?.draft.backgroundImageData == nil { self?.selectImage("Background") }
                 self?.updatePreview()
             }
@@ -453,7 +489,7 @@ final class VideoBookendEditor: UIViewController, PHPickerViewControllerDelegate
             slider("Vertical Position", value: draft.imagePositionY, range: -1...1) { [weak self] in self?.draft.imagePositionY = $0 },
             slider("Blur", value: draft.blur, range: 0...40) { [weak self] in self?.draft.blur = $0 },
             slider("Dark Overlay", value: draft.darkOverlay, range: 0...1) { [weak self] in self?.draft.darkOverlay = $0 }
-        ], expanded: false)
+        ], expanded: false, summary: draft.background.rawValue, symbol: "photo.on.rectangle")
         section("Theme Colors", views: [colorPalette()])
         section("Custom Colors", views: [
             row([swatch("Primary", color: draft.primaryColor ?? VideoBookendColor(draft.template.palette.0)) { [weak self] in self?.draft.primaryColor = $0 },
@@ -514,18 +550,21 @@ final class VideoBookendEditor: UIViewController, PHPickerViewControllerDelegate
         controls.addArrangedSubview(button("Remove", symbol: "trash") { [weak self] in self?.onDone?(nil); self?.dismiss(animated: true) })
     }
     private func colorPalette() -> UIView {
-        let colors: [UIColor] = [editor.theme.primary, .systemGreen, .systemRed, .systemBlue, .systemYellow, .systemPurple, .white]
         let selected = draft.primaryColor?.uiColor ?? draft.template.palette.0
+        let candidates: [UIColor] = [editor.theme.primary, .systemGreen, .systemRed, .systemBlue, .systemYellow, .systemPurple, .white]
+        let colors = candidates.reduce(into: [UIColor]()) { result, color in
+            if !result.contains(where: { VideoBookendColor($0) == VideoBookendColor(color) }) { result.append(color) }
+        }
         var buttons: [UIView] = []
         for color in colors {
             let b = UIButton(type: .system)
             b.configuration = .plain()
             b.backgroundColor = color
             b.layer.cornerRadius = 20
-            b.layer.borderWidth = color.isEqual(selected) ? 2.5 : 1
+            b.layer.borderWidth = (VideoBookendColor(color) == VideoBookendColor(selected)) ? 2.5 : 1
             b.layer.borderColor = UIColor.white.withAlphaComponent(0.85).cgColor
             b.tintColor = color == .white || color == .systemYellow ? .black : .white
-            b.configuration?.image = color.isEqual(selected) ? UIImage(systemName: "checkmark") : nil
+            b.configuration?.image = (VideoBookendColor(color) == VideoBookendColor(selected)) ? UIImage(systemName: "checkmark") : nil
             b.widthAnchor.constraint(equalToConstant: 40).isActive = true
             b.heightAnchor.constraint(equalToConstant: 40).isActive = true
             b.accessibilityLabel = text("Primary")
@@ -554,6 +593,7 @@ final class VideoBookendEditor: UIViewController, PHPickerViewControllerDelegate
             return visualChoice(effect.rawValue, config: c, selected: (entrance ? draft.entrance : draft.exit) == effect, animated: true) { [weak self] in
                 guard let self else { return }
                 if entrance { self.draft.entrance = effect } else { self.draft.exit = effect }
+                self.updateSummary(entrance ? "Entrance" : "Exit", value: effect.rawValue)
                 self.updatePreview()
             }
         })
@@ -562,13 +602,13 @@ final class VideoBookendEditor: UIViewController, PHPickerViewControllerDelegate
         let value = draft[keyPath: key]
         section(title, views: [
             toggle("Visible", value: value.isVisible) { [weak self] in self?.draft[keyPath: key].isVisible = $0 },
-            choices("Font Family", value: value.font) { [weak self] in self?.draft[keyPath: key].font = $0 },
+            choices("Font Family", value: value.font) { [weak self] in self?.draft[keyPath: key].font = $0; self?.updateSummary(title, value: $0.rawValue) },
             slider("Font Size", value: value.fontSize, range: 20...160) { [weak self] in self?.draft[keyPath: key].fontSize = $0 },
             slider("Font Weight", value: value.weight, range: -0.8...1) { [weak self] in self?.draft[keyPath: key].weight = $0 },
             swatch("Text Color", color: value.color) { [weak self] in self?.draft[keyPath: key].color = $0 },
             choices("Alignment", value: value.alignment) { [weak self] in self?.draft[keyPath: key].alignment = $0 },
             toggle("Shadow", value: value.shadow) { [weak self] in self?.draft[keyPath: key].shadow = $0 }
-        ], expanded: false)
+        ], expanded: false, summary: value.font.rawValue, symbol: "textformat")
     }
     private func togglePlayback() {
         playing.toggle()
