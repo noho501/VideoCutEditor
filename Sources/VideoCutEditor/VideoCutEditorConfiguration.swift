@@ -80,6 +80,10 @@ public struct VideoCutEditorTheme {
 
 /// A snapshot applied when creating an editor; no global language or appearance state.
 public struct VideoCutEditorConfiguration {
+    public var introEnabled = true
+    public var outroEnabled = true
+    public var intro: VideoBookendConfiguration?
+    public var outro: VideoBookendConfiguration?
     public let language: String
     public var strings: VideoCutEditorStrings
     public var theme: VideoCutEditorTheme

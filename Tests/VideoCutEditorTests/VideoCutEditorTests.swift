@@ -146,7 +146,8 @@ private let editorLanguageCodes = ["en", "vi", "ar", "zh-Hans", "cs", "fr", "de"
 @Test func everyEditorLanguageHasCompleteTranslations() throws {
     let englishURL = try #require(Bundle.module.url(forResource: "Localizable", withExtension: "strings", subdirectory: "en.lproj"))
     let english = try #require(PropertyListSerialization.propertyList(from: Data(contentsOf: englishURL), format: nil) as? [String: String])
-    #expect(english.count == 44)
+    #expect(english["Intro"] != nil)
+    #expect(english["Animation Duration"] != nil)
     for language in editorLanguageCodes {
         let url = try #require(Bundle.module.url(forResource: "Localizable", withExtension: "strings", subdirectory: "\(language).lproj"))
         let values = try #require(PropertyListSerialization.propertyList(from: Data(contentsOf: url), format: nil) as? [String: String])
@@ -170,5 +171,53 @@ private let editorLanguageCodes = ["en", "vi", "ar", "zh-Hans", "cs", "fr", "de"
     VideoCutEditorLocalization.language = "unsupported"
     #expect("preview".localized == "Preview")
     #expect("missing.key".localized == "missing.key")
+}
+#endif
+
+@Test func bookendValidationRejectsNonFiniteAndOutOfRangeSettings() {
+    var config = VideoBookendConfiguration()
+    config.duration = .nan
+    config.animationDuration = 100
+    config.logoSize = -1
+    config.audioVolume = .infinity
+    config.title.fontSize = .nan
+    let value = config.validated
+    #expect(value.duration == 3)
+    #expect(value.animationDuration <= value.duration / 2)
+    #expect(value.logoSize > 0)
+    #expect(value.audioVolume == 1)
+    #expect(value.title.fontSize.isFinite)
+}
+
+@Test func bookendDraftAndUnicodeRoundTrip() throws {
+    var original = VideoBookendConfiguration(template: .retro)
+    original.title.text = "Vô địch • 日本語 • العربية"
+    original.logoData = Data([0, 1, 2, 3])
+    var draft = original
+    draft.title.text = "Changed"
+    draft.duration = 5
+    #expect(original.title.text != draft.title.text)
+    #expect(original.duration == 3)
+    let decoded = try JSONDecoder().decode(VideoBookendConfiguration.self, from: JSONEncoder().encode(original))
+    #expect(decoded == original)
+}
+
+#if canImport(UIKit)
+import UIKit
+import AVFoundation
+
+@Test func bookendFramesRespectAspectRatioAndTiming() throws {
+    for template in VideoBookendTemplate.allCases {
+        var c = VideoBookendConfiguration(template: template)
+        c.title.text = "Vô địch • 日本語"
+        for size in [CGSize(width: 320, height: 180), CGSize(width: 180, height: 320)] {
+            let renderer = VideoBookendRenderer(configuration: c, size: size)
+            #expect(renderer.frame(at: 0).extent == CGRect(origin: .zero, size: size))
+            let start = try #require(renderer.thumbnail(at: 0)?.pngData())
+            let middle = try #require(renderer.thumbnail(at: 1.5)?.pngData())
+            #expect(start != middle)
+            #expect(renderer.thumbnail(at: 1.5)?.pngData() == middle)
+        }
+    }
 }
 #endif

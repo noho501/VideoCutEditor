@@ -30,6 +30,11 @@ public struct VideoTransitionSettings: Sendable, Equatable {
 struct TransitionClip {
     let asset: AVAsset
     let timeRange: CMTimeRange
+    var isBookend = false
+    var audioURL: URL? = nil
+    var audioVolume: Float = 1
+    var audioFadeIn: Double = 0
+    var audioFadeOut: Double = 0
 }
 
 struct TransitionComposition {
@@ -62,6 +67,10 @@ enum TransitionCompositionBuilder {
         let timelineRange: CMTimeRange
         let transform: CGAffineTransform
         let naturalSize: CGSize
+        let audioVolume: Float
+        let audioFadeIn: Double
+        let audioFadeOut: Double
+        let audioEnd: CMTime
     }
 
     static func build(
@@ -103,6 +112,7 @@ enum TransitionCompositionBuilder {
         var overlaps = Array(repeating: CMTime.zero, count: clips.count)
         if settings.transition != .none {
             for index in 1..<clips.count {
+                guard !clips[index].isBookend, !clips[index - 1].isBookend else { continue }
                 let previousDuration = clips[index - 1].timeRange.duration.seconds
                 let currentDuration = clips[index].timeRange.duration.seconds
                 let seconds = min(
@@ -126,7 +136,20 @@ enum TransitionCompositionBuilder {
             let clip = clips[index]
             let source = metadata[index]
             let start = cursor - overlaps[index]
-            let destinationVideoTrack = videoTracks[index % 2]
+            // Keep generated media on its own track. Reusing a source track for
+            // different codecs/orientations can fail decoder reconfiguration.
+            let destinationVideoTrack: AVMutableCompositionTrack
+            let destinationAudio: AVMutableCompositionTrack?
+            if clip.isBookend {
+                guard let track = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) else {
+                    throw BuildError.cannotCreateTrack
+                }
+                destinationVideoTrack = track
+                destinationAudio = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)
+            } else {
+                destinationVideoTrack = videoTracks[index % 2]
+                destinationAudio = audioTracks[index % 2]
+            }
 
             try destinationVideoTrack.insertTimeRange(
                 clip.timeRange,
@@ -135,8 +158,10 @@ enum TransitionCompositionBuilder {
             )
 
             var destinationAudioTrack: AVMutableCompositionTrack?
-            if let sourceAudioTrack = try await clip.asset.loadTracks(withMediaType: .audio).first,
-               let audioTrack = audioTracks[index % 2] {
+            var audioEnd = start + clip.timeRange.duration
+            let audioAsset: AVAsset = clip.audioURL.map { AVURLAsset(url: $0) } ?? clip.asset
+            if let sourceAudioTrack = try await audioAsset.loadTracks(withMediaType: .audio).first,
+               let audioTrack = destinationAudio {
                 let sourceAudioRange = try await sourceAudioTrack.load(.timeRange)
                 let availableRange = CMTimeRangeGetIntersection(
                     clip.timeRange,
@@ -150,6 +175,7 @@ enum TransitionCompositionBuilder {
                         at: start + offset
                     )
                     destinationAudioTrack = audioTrack
+                    if clip.isBookend { audioEnd = start + offset + availableRange.duration }
                 }
             }
 
@@ -162,7 +188,11 @@ enum TransitionCompositionBuilder {
                     source.transform,
                     naturalSize: source.size
                 ),
-                naturalSize: source.size
+                naturalSize: source.size,
+                audioVolume: clip.audioVolume,
+                audioFadeIn: clip.audioFadeIn,
+                audioFadeOut: clip.audioFadeOut,
+                audioEnd: audioEnd
             ))
             cursor = timelineRange.end
         }
@@ -178,7 +208,12 @@ enum TransitionCompositionBuilder {
 
         let videoComposition = AVMutableVideoComposition()
         videoComposition.renderSize = renderSize
-        videoComposition.frameDuration = CMTime(value: 1, timescale: 30)
+        let color = try await VideoBookendOutputColor.load(from: first.track)
+        videoComposition.colorPrimaries = color.primaries
+        videoComposition.colorTransferFunction = color.transfer
+        videoComposition.colorYCbCrMatrix = color.matrix
+        let nominalRate = try await first.track.load(.nominalFrameRate)
+        videoComposition.frameDuration = CMTime(seconds: 1 / Double(nominalRate > 0 ? nominalRate : 30), preferredTimescale: 60000)
         videoComposition.instructions = makeInstructions(
             inserted: inserted,
             overlaps: overlaps,
@@ -457,28 +492,29 @@ enum TransitionCompositionBuilder {
                 parametersByTrackID[audioTrack.trackID] = item
             }
             let clip = inserted[index]
-            let incoming = overlaps[index]
-            let outgoing = index + 1 < overlaps.count ? overlaps[index + 1] : .zero
+            let audioDuration = max(0, (clip.audioEnd - clip.timelineRange.start).seconds)
+            let incoming = max(overlaps[index], CMTime(seconds: min(clip.audioFadeIn, audioDuration / 2), preferredTimescale: 600))
+            let outgoing = max(index + 1 < overlaps.count ? overlaps[index + 1] : .zero, CMTime(seconds: min(clip.audioFadeOut, audioDuration / 2), preferredTimescale: 600))
 
             if incoming > .zero {
                 item.setVolumeRamp(
                     fromStartVolume: 0,
-                    toEndVolume: 1,
+                    toEndVolume: clip.audioVolume,
                     timeRange: CMTimeRange(
                         start: clip.timelineRange.start,
                         duration: incoming
                     )
                 )
             } else {
-                item.setVolume(1, at: clip.timelineRange.start)
+                item.setVolume(clip.audioVolume, at: clip.timelineRange.start)
             }
 
             if outgoing > .zero {
                 item.setVolumeRamp(
-                    fromStartVolume: 1,
+                    fromStartVolume: clip.audioVolume,
                     toEndVolume: 0,
                     timeRange: CMTimeRange(
-                        start: clip.timelineRange.end - outgoing,
+                        start: clip.audioEnd - outgoing,
                         duration: outgoing
                     )
                 )
