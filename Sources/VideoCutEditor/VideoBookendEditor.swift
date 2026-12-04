@@ -11,6 +11,9 @@ final class VideoBookendEditor: UIViewController, PHPickerViewControllerDelegate
     private let outputSize: CGSize
     var onDone: ((VideoBookendConfiguration?) -> Void)?
     private let preview = UIImageView()
+    private let previewShade = CAGradientLayer()
+    private let previewTimeLabel = UILabel()
+    private let previewScrubber = UISlider()
     private let controls = UIStackView()
     private let scroll = UIScrollView()
     private var renderTask: Task<Void, Never>?
@@ -38,7 +41,7 @@ final class VideoBookendEditor: UIViewController, PHPickerViewControllerDelegate
             draft.subtitle.text = "Your subtitle".localized(in: editor.language)
         }
         super.init(nibName: nil, bundle: nil)
-        title = (isIntro ? "Intro" : "Outro").localized(in: editor.language)
+        title = (isIntro ? "Edit Intro" : "Edit Outro").localized(in: editor.language)
     }
     required init?(coder: NSCoder) { nil }
     private func text(_ key: String) -> String { key.localized(in: editor.language) }
@@ -49,8 +52,12 @@ final class VideoBookendEditor: UIViewController, PHPickerViewControllerDelegate
         view.tintColor = editor.theme.primary
         overrideUserInterfaceStyle = editor.theme.interfaceStyle
         let appearance = UINavigationBarAppearance()
-        appearance.configureWithOpaqueBackground()
-        appearance.backgroundColor = editor.theme.background
+        if #available(iOS 26.0, *) {
+            appearance.configureWithDefaultBackground()
+        } else {
+            appearance.configureWithOpaqueBackground()
+            appearance.backgroundColor = editor.theme.background
+        }
         appearance.titleTextAttributes = [.foregroundColor: editor.theme.textPrimary]
         navigationItem.standardAppearance = appearance
         navigationItem.scrollEdgeAppearance = appearance
@@ -61,6 +68,11 @@ final class VideoBookendEditor: UIViewController, PHPickerViewControllerDelegate
         navigationItem.rightBarButtonItem = UIBarButtonItem(title: editor.strings.done, style: .done, target: self, action: #selector(done))
         preview.contentMode = .scaleAspectFit
         preview.backgroundColor = .black
+        preview.layer.cornerRadius = 16
+        preview.clipsToBounds = true
+        preview.isUserInteractionEnabled = true
+        previewShade.colors = [UIColor.clear.cgColor, UIColor.black.withAlphaComponent(0.7).cgColor]
+        preview.layer.addSublayer(previewShade)
         preview.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(preview)
         let play = button("Play / Pause", symbol: "pause.fill") { [weak self] in self?.togglePlayback() }
@@ -73,41 +85,68 @@ final class VideoBookendEditor: UIViewController, PHPickerViewControllerDelegate
         playbackButton = play
         loopButton = loop
         loop.isSelected = true
-        let playback = UIStackView(arrangedSubviews: [play, loop])
-        playback.distribution = .fillEqually
+        for button in [play, loop] {
+            if #available(iOS 26.0, *) { button.configuration = .glass() }
+            else { button.configuration = .tinted() }
+            button.configuration?.image = UIImage(systemName: button === play ? "pause.fill" : "repeat")
+            button.configuration?.baseForegroundColor = .white
+            button.configuration?.cornerStyle = .capsule
+            button.accessibilityLabel = text(button === play ? "Play / Pause" : "Loop")
+            button.widthAnchor.constraint(equalToConstant: 44).isActive = true
+        }
+        previewTimeLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
+        previewTimeLabel.textColor = .white
+        previewTimeLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let playback = UIStackView(arrangedSubviews: [previewTimeLabel, UIView(), play, loop])
+        playback.spacing = 8
         playback.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(playback)
+        preview.addSubview(playback)
+        previewScrubber.translatesAutoresizingMaskIntoConstraints = false
+        previewScrubber.minimumValue = 0
+        previewScrubber.maximumValue = Float(draft.validated.duration)
+        previewScrubber.accessibilityLabel = editor.strings.currentTime
+        previewScrubber.tintColor = .white
+        previewScrubber.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            self.playing = false
+            self.time = Double(self.previewScrubber.value)
+            self.audio?.pause()
+            self.audio?.currentTime = self.time
+            self.playbackButton?.configuration?.image = UIImage(systemName: "play.fill")
+        }, for: .valueChanged)
+        preview.addSubview(previewScrubber)
         scroll.translatesAutoresizingMaskIntoConstraints = false
         scroll.keyboardDismissMode = .interactive
         view.addSubview(scroll)
-        controls.axis = .vertical; controls.spacing = 16
+        controls.axis = .vertical; controls.spacing = 12
         controls.translatesAutoresizingMaskIntoConstraints = false
         scroll.addSubview(controls)
         let safe = view.safeAreaLayoutGuide
         compactConstraints = [
-            preview.topAnchor.constraint(equalTo: safe.topAnchor),
-            preview.leadingAnchor.constraint(equalTo: safe.leadingAnchor),
-            preview.trailingAnchor.constraint(equalTo: safe.trailingAnchor),
+            preview.topAnchor.constraint(equalTo: safe.topAnchor, constant: 8),
+            preview.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 16),
+            preview.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -16),
             preview.heightAnchor.constraint(equalTo: safe.heightAnchor, multiplier: 0.34),
-            playback.topAnchor.constraint(equalTo: preview.bottomAnchor),
-            playback.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 16),
-            playback.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -16),
-            scroll.topAnchor.constraint(equalTo: playback.bottomAnchor),
+            scroll.topAnchor.constraint(equalTo: preview.bottomAnchor, constant: 4),
             scroll.leadingAnchor.constraint(equalTo: safe.leadingAnchor)
         ]
         wideConstraints = [
             preview.topAnchor.constraint(equalTo: safe.topAnchor),
             preview.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 12),
             preview.widthAnchor.constraint(equalTo: safe.widthAnchor, multiplier: 0.46),
-            playback.topAnchor.constraint(equalTo: preview.bottomAnchor),
-            playback.leadingAnchor.constraint(equalTo: preview.leadingAnchor),
-            playback.trailingAnchor.constraint(equalTo: preview.trailingAnchor),
-            playback.bottomAnchor.constraint(equalTo: safe.bottomAnchor),
+            preview.bottomAnchor.constraint(equalTo: safe.bottomAnchor, constant: -12),
             scroll.topAnchor.constraint(equalTo: safe.topAnchor),
             scroll.leadingAnchor.constraint(equalTo: preview.trailingAnchor, constant: 12)
         ]
         NSLayoutConstraint.activate(compactConstraints + [
             playback.heightAnchor.constraint(equalToConstant: 44),
+            playback.leadingAnchor.constraint(equalTo: preview.leadingAnchor, constant: 12),
+            playback.trailingAnchor.constraint(equalTo: preview.trailingAnchor, constant: -12),
+            playback.bottomAnchor.constraint(equalTo: previewScrubber.topAnchor),
+            previewScrubber.leadingAnchor.constraint(equalTo: preview.leadingAnchor, constant: 12),
+            previewScrubber.trailingAnchor.constraint(equalTo: preview.trailingAnchor, constant: -12),
+            previewScrubber.bottomAnchor.constraint(equalTo: preview.bottomAnchor, constant: -4),
+            previewScrubber.heightAnchor.constraint(equalToConstant: 20),
             scroll.trailingAnchor.constraint(equalTo: safe.trailingAnchor),
             scroll.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
             controls.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 16),
@@ -121,6 +160,10 @@ final class VideoBookendEditor: UIViewController, PHPickerViewControllerDelegate
     }
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        previewShade.frame = CGRect(x: 0, y: max(0, preview.bounds.height - 96), width: preview.bounds.width, height: 96)
+        CATransaction.commit()
         let wide = view.bounds.width > view.bounds.height * 1.15
         if wide != usesWideLayout {
             usesWideLayout = wide
@@ -152,7 +195,7 @@ final class VideoBookendEditor: UIViewController, PHPickerViewControllerDelegate
 
     private func button(_ title: String, symbol: String? = nil, action: @escaping () -> Void) -> UIButton {
         let b = UIButton(type: .system)
-        b.configuration = .tinted()
+        b.configuration = .plain()
         b.configuration?.title = text(title)
         b.configuration?.image = symbol.flatMap(UIImage.init(systemName:))
         b.configuration?.imagePadding = 8
@@ -163,23 +206,68 @@ final class VideoBookendEditor: UIViewController, PHPickerViewControllerDelegate
     }
     private func label(_ title: String) -> UILabel {
         let l = UILabel(); l.text = text(title); l.textColor = editor.theme.textPrimary
-        l.font = .preferredFont(forTextStyle: .headline); l.adjustsFontForContentSizeCategory = true
+        l.font = .preferredFont(forTextStyle: .subheadline); l.adjustsFontForContentSizeCategory = true
         l.numberOfLines = 0
         return l
     }
-    private func section(_ title: String, views: [UIView], expanded: Bool = true) {
-        let body = UIStackView(arrangedSubviews: views); body.axis = .vertical; body.spacing = 12
+    private func section(_ title: String, views: [UIView], expanded: Bool = true, summary: String? = nil, symbol: String? = nil) {
+        let body = UIStackView(arrangedSubviews: views)
+        body.axis = .vertical
+        body.spacing = 10
         body.isHidden = !expanded
-        let heading = button(title, symbol: expanded ? "chevron.down" : "chevron.right") {}
-        heading.addAction(UIAction { [weak body, weak heading] _ in
-            guard let body else { return }
-            body.isHidden.toggle()
-            heading?.configuration?.image = UIImage(systemName: body.isHidden ? "chevron.right" : "chevron.down")
-        }, for: .touchUpInside)
-        let stack = UIStackView(arrangedSubviews: [heading, body]); stack.axis = .vertical; stack.spacing = 12
-        stack.isLayoutMarginsRelativeArrangement = true; stack.layoutMargins = UIEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
-        stack.backgroundColor = editor.theme.surface; stack.layer.cornerRadius = 16
+        let stack = UIStackView()
+        stack.axis = .vertical
+        stack.spacing = 8
+        if expanded {
+            stack.addArrangedSubview(label(title))
+        } else {
+            let heading = button(title, symbol: symbol ?? "slider.horizontal.3") {}
+            heading.contentHorizontalAlignment = .leading
+            heading.configuration?.baseForegroundColor = editor.theme.textPrimary
+            heading.configuration?.contentInsets = .init(top: 8, leading: 0, bottom: 8, trailing: 0)
+            let detail = UILabel()
+            detail.text = summary.map(text)
+            detail.textColor = editor.theme.textSecondary
+            detail.font = .preferredFont(forTextStyle: .subheadline)
+            detail.textAlignment = .right
+            detail.lineBreakMode = .byTruncatingTail
+            detail.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            let chevron = UIImageView(image: UIImage(systemName: "chevron.right"))
+            chevron.tintColor = editor.theme.textSecondary
+            chevron.contentMode = .scaleAspectFit
+            chevron.widthAnchor.constraint(equalToConstant: 12).isActive = true
+            let header = UIStackView(arrangedSubviews: [heading, detail, chevron])
+            header.spacing = 8
+            heading.setContentCompressionResistancePriority(.required, for: .horizontal)
+            let toggle = UIAction { [weak body, weak chevron] _ in
+                guard let body else { return }
+                body.isHidden.toggle()
+                chevron?.image = UIImage(systemName: body.isHidden ? "chevron.right" : "chevron.down")
+            }
+            heading.addAction(toggle, for: .touchUpInside)
+            // The entire disclosure row is a tap target, including its summary.
+            let cover = UIButton(type: .custom)
+            cover.translatesAutoresizingMaskIntoConstraints = false
+            heading.isAccessibilityElement = false
+            detail.isAccessibilityElement = false
+            cover.accessibilityLabel = text(title)
+            cover.accessibilityValue = summary.map(text)
+            cover.addAction(toggle, for: .touchUpInside)
+            header.addSubview(cover)
+            NSLayoutConstraint.activate([
+                cover.topAnchor.constraint(equalTo: header.topAnchor),
+                cover.bottomAnchor.constraint(equalTo: header.bottomAnchor),
+                cover.leadingAnchor.constraint(equalTo: header.leadingAnchor),
+                cover.trailingAnchor.constraint(equalTo: header.trailingAnchor)
+            ])
+            stack.addArrangedSubview(header)
+        }
+        stack.addArrangedSubview(body)
         controls.addArrangedSubview(stack)
+        let separator = UIView()
+        separator.backgroundColor = editor.theme.textPrimary.withAlphaComponent(0.13)
+        separator.heightAnchor.constraint(equalToConstant: 0.5).isActive = true
+        controls.addArrangedSubview(separator)
     }
     private func row(_ views: [UIView]) -> UIStackView {
         let row = UIStackView(arrangedSubviews: views); row.spacing = 8; row.distribution = .fillEqually
@@ -229,12 +317,26 @@ final class VideoBookendEditor: UIViewController, PHPickerViewControllerDelegate
     }
     private func field(_ title: String, value: String, action: @escaping (String) -> Void) -> UIView {
         let f = UITextField(); f.text = value; f.placeholder = text(title); f.accessibilityLabel = text(title)
-        f.borderStyle = .roundedRect; f.font = .preferredFont(forTextStyle: .body)
+        f.borderStyle = .none
+        f.font = .preferredFont(forTextStyle: .subheadline)
+        f.textColor = editor.theme.textPrimary
+        f.backgroundColor = editor.theme.surface
+        f.layer.cornerRadius = 9
+        f.layer.borderWidth = 1
+        f.layer.borderColor = editor.theme.textSecondary.withAlphaComponent(0.35).cgColor
+        f.leftView = UIView(frame: CGRect(x: 0, y: 0, width: 10, height: 1))
+        f.leftViewMode = .always
+        f.clearButtonMode = .whileEditing
         f.addAction(UIAction { [weak self, weak f] _ in action(f?.text ?? ""); self?.updatePreview() }, for: .editingChanged)
         f.heightAnchor.constraint(equalToConstant: 44).isActive = true
-        return f
+        let heading = label(title)
+        heading.widthAnchor.constraint(equalToConstant: 80).isActive = true
+        let row = UIStackView(arrangedSubviews: [heading, f])
+        row.spacing = 10
+        row.alignment = .center
+        return row
     }
-    private func carousel(_ views: [UIView]) -> UIView {
+    private func carousel(_ views: [UIView], height: CGFloat = 96) -> UIView {
         let scroll = UIScrollView(); scroll.showsHorizontalScrollIndicator = false
         let stack = UIStackView(arrangedSubviews: views); stack.spacing = 10; stack.translatesAutoresizingMaskIntoConstraints = false
         scroll.addSubview(stack)
@@ -244,21 +346,38 @@ final class VideoBookendEditor: UIViewController, PHPickerViewControllerDelegate
             stack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
             stack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
             stack.heightAnchor.constraint(equalTo: scroll.frameLayoutGuide.heightAnchor),
-            scroll.heightAnchor.constraint(equalToConstant: 116)
+            scroll.heightAnchor.constraint(equalToConstant: height)
         ])
         return scroll
     }
     private func visualChoice(_ title: String, config: VideoBookendConfiguration, selected: Bool, animated: Bool = false, action: @escaping () -> Void) -> UIButton {
-        let b = button(title, action: action)
+        let b = button(title) {}
+        b.addAction(UIAction { [weak self, weak b] _ in
+            guard let self, let b else { return }
+            if let stack = b.superview as? UIStackView {
+                for case let sibling as UIButton in stack.arrangedSubviews {
+                    sibling.layer.borderWidth = sibling === b ? 2 : 0.5
+                    sibling.layer.borderColor = sibling === b ? self.editor.theme.primary.cgColor : self.editor.theme.textSecondary.withAlphaComponent(0.3).cgColor
+                }
+            }
+            action()
+        }, for: .touchUpInside)
+        b.configuration?.baseForegroundColor = editor.theme.textPrimary
+        b.configuration?.contentInsets = .init(top: 5, leading: 4, bottom: 5, trailing: 4)
+        b.configuration?.imagePadding = 4
+        b.configuration?.titleAlignment = .center
+        b.titleLabel?.numberOfLines = 2
+        b.clipsToBounds = true
+        b.backgroundColor = editor.theme.surface
         b.configuration?.imagePlacement = .top
         b.configuration?.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
-            var out = incoming; out.font = .preferredFont(forTextStyle: .caption1); return out
+            var out = incoming; out.font = .preferredFont(forTextStyle: .caption2); return out
         }
-        b.widthAnchor.constraint(equalToConstant: 148).isActive = true
-        b.layer.borderColor = editor.theme.primary.cgColor; b.layer.borderWidth = selected ? 2 : 0; b.layer.cornerRadius = 12
+        b.widthAnchor.constraint(equalToConstant: 88).isActive = true
+        b.layer.borderColor = selected ? editor.theme.primary.cgColor : editor.theme.textSecondary.withAlphaComponent(0.3).cgColor; b.layer.borderWidth = selected ? 2 : 0.5; b.layer.cornerRadius = 10
         let task = Task { [weak b] in
             let image = await Task.detached(priority: .utility) {
-                let renderer = VideoBookendRenderer(configuration: config, size: CGSize(width: 128, height: 72))
+                let renderer = VideoBookendRenderer(configuration: config, size: CGSize(width: 78, height: 44))
                 if animated {
                     let frames = (0..<16).compactMap { renderer.thumbnail(at: Double($0) * config.duration / 16) }
                     return UIImage.animatedImage(with: frames, duration: config.duration)
@@ -277,7 +396,8 @@ final class VideoBookendEditor: UIViewController, PHPickerViewControllerDelegate
         controls.arrangedSubviews.forEach { $0.removeFromSuperview() }
         templateButtons.removeAll()
         let templates = VideoBookendTemplate.allCases.map { template -> UIView in
-            var c = VideoBookendConfiguration(template: template); c.title.text = text("Your title"); c.subtitle.text = text("Your subtitle")
+            var c = VideoBookendConfiguration(template: template)
+            c.primaryColor = template == .sportsDynamic ? VideoBookendColor(editor.theme.primary) : nil
             let b = visualChoice(template.rawValue, config: c, selected: draft.template == template) { [weak self] in
                 guard let self else { return }
                 self.draft.template = template
@@ -289,28 +409,38 @@ final class VideoBookendEditor: UIViewController, PHPickerViewControllerDelegate
             return b
         }
         section("Template", views: [carousel(templates)])
-        let duration = label(editor.strings.duration(draft.duration))
-        section("Duration", views: [row([
-            button("−") { [weak self, weak duration] in guard let self else { return }; self.draft.duration = max(1, self.draft.duration - 0.5); duration?.text = self.editor.strings.duration(self.draft.duration); self.updatePreview() },
-            duration,
-            button("+") { [weak self, weak duration] in guard let self else { return }; self.draft.duration = min(10, self.draft.duration + 0.5); duration?.text = self.editor.strings.duration(self.draft.duration); self.updatePreview() }
-        ])])
-        let logo = UIImageView(image: draft.logoData.flatMap(UIImage.init(data:))); logo.contentMode = .scaleAspectFit
-        logo.heightAnchor.constraint(equalToConstant: 56).isActive = true
-        section("Logo", views: [row([logo, button("Select / Replace", symbol: "photo") { [weak self] in self?.selectImage("Logo") }]),
-            button("Remove Logo", symbol: "trash") { [weak self] in self?.draft.logoData = nil; self?.buildControls(); self?.updatePreview() },
-            slider("Logo Size", value: draft.logoSize, range: 0.08...0.6) { [weak self] in self?.draft.logoSize = $0 }])
-        section("Text", views: [
+        let logoButton = button("Logo", symbol: "photo.badge.plus") { [weak self] in self?.selectImage("Logo") }
+        logoButton.configuration?.subtitle = text(draft.logoData == nil ? "Select / Replace" : "Custom Image")
+        logoButton.configuration?.baseForegroundColor = editor.theme.textPrimary
+        logoButton.configuration?.image = draft.logoData.flatMap(UIImage.init(data:))?.preparingThumbnail(of: CGSize(width: 56, height: 56)) ?? UIImage(systemName: "photo.badge.plus")
+        logoButton.configuration?.imagePadding = 14
+        logoButton.configuration?.contentInsets = .init(top: 10, leading: 12, bottom: 10, trailing: 12)
+        logoButton.contentHorizontalAlignment = .leading
+        logoButton.backgroundColor = editor.theme.surface
+        logoButton.layer.cornerRadius = 14
+        logoButton.layer.borderWidth = 0.5
+        logoButton.layer.borderColor = editor.theme.textSecondary.withAlphaComponent(0.3).cgColor
+        controls.addArrangedSubview(logoButton)
+        let textFields = UIStackView(arrangedSubviews: [
             field("Title", value: draft.title.text) { [weak self] in self?.draft.title.text = $0 },
             field("Subtitle", value: draft.subtitle.text) { [weak self] in self?.draft.subtitle.text = $0 }
         ])
-        textSettings("Title Settings", key: \.title)
-        textSettings("Subtitle Settings", key: \.subtitle)
+        textFields.axis = .vertical
+        textFields.spacing = 8
+        controls.addArrangedSubview(textFields)
         let backgrounds = VideoBookendBackground.allCases.map { type -> UIView in
             var c = draft; c.background = type
-            return visualChoice(type.rawValue, config: c, selected: draft.background == type) { [weak self] in self?.draft.background = type; self?.buildControls(); self?.updatePreview() }
+            c.title.isVisible = false; c.subtitle.isVisible = false; c.logoData = nil
+            let card = visualChoice(type.rawValue, config: c, selected: draft.background == type) { [weak self] in
+                self?.draft.background = type
+                if type == .image && self?.draft.backgroundImageData == nil { self?.selectImage("Background") }
+                self?.updatePreview()
+            }
+            card.configuration?.title = nil
+            card.accessibilityLabel = text(type.rawValue)
+            return card
         }
-        section("Background", views: [carousel(backgrounds)])
+        section("Background", views: [carousel(backgrounds, height: 58)])
         section("Background Settings", views: [
             row([swatch("First Color", color: draft.backgroundColor) { [weak self] in self?.draft.backgroundColor = $0 },
                  swatch("Second Color", color: draft.gradientColor) { [weak self] in self?.draft.gradientColor = $0 }]),
@@ -324,24 +454,56 @@ final class VideoBookendEditor: UIViewController, PHPickerViewControllerDelegate
             slider("Blur", value: draft.blur, range: 0...40) { [weak self] in self?.draft.blur = $0 },
             slider("Dark Overlay", value: draft.darkOverlay, range: 0...1) { [weak self] in self?.draft.darkOverlay = $0 }
         ], expanded: false)
-        section("Theme Colors", views: [
+        section("Theme Colors", views: [colorPalette()])
+        section("Custom Colors", views: [
             row([swatch("Primary", color: draft.primaryColor ?? VideoBookendColor(draft.template.palette.0)) { [weak self] in self?.draft.primaryColor = $0 },
                  swatch("Secondary", color: draft.secondaryColor ?? VideoBookendColor(draft.template.palette.1)) { [weak self] in self?.draft.secondaryColor = $0 }]),
             button("Reset Colors", symbol: "arrow.counterclockwise") { [weak self] in self?.draft.primaryColor = nil; self?.draft.secondaryColor = nil; self?.buildControls(); self?.updatePreview() }
-        ])
+        ], expanded: false, symbol: "paintpalette")
         section("Layout", views: [carousel(VideoBookendLayout.allCases.map { layout in
             var c = draft; c.layout = layout
             if c.logoData == nil { c.logoData = UIImage(systemName: "star.circle.fill")?.pngData() }
             if c.title.text.isEmpty { c.title.text = text("Title") }
             return visualChoice(layout.rawValue, config: c, selected: draft.layout == layout) { [weak self] in self?.draft.layout = layout; self?.buildControls(); self?.updatePreview() }
-        })])
-        section("Animation", views: [
-            label("Entrance"),
+        })], expanded: false, summary: draft.layout.rawValue, symbol: "rectangle.3.group")
+        section("Logo Size", views: [
+            slider("Logo Size", value: draft.logoSize, range: 0.08...0.6) { [weak self] in self?.draft.logoSize = $0 },
+            button("Remove Logo", symbol: "trash") { [weak self] in self?.draft.logoData = nil; self?.buildControls(); self?.updatePreview() }
+        ], expanded: false, symbol: "photo")
+        textSettings("Title Settings", key: \.title)
+        textSettings("Subtitle Settings", key: \.subtitle)
+        section("Entrance", views: [
             effectCarousel(entrance: true),
-            label("Exit"),
-            effectCarousel(entrance: false),
             slider("Animation Duration", value: draft.animationDuration, range: 0.1...2) { [weak self] in self?.draft.animationDuration = $0 }
-        ], expanded: false)
+        ], expanded: false, summary: draft.entrance.rawValue, symbol: "sparkles")
+        section("Exit", views: [
+            effectCarousel(entrance: false)
+        ], expanded: false, summary: draft.exit.rawValue, symbol: "sparkles")
+        let duration = label(editor.strings.duration(draft.duration))
+        duration.textAlignment = .center
+        duration.font = .monospacedDigitSystemFont(ofSize: 15, weight: .semibold)
+        duration.widthAnchor.constraint(equalToConstant: 64).isActive = true
+        let minus = button("−") { [weak self, weak duration] in
+            guard let self else { return }
+            self.draft.duration = max(1, self.draft.duration - 0.5)
+            duration?.text = self.editor.strings.duration(self.draft.duration)
+            self.updatePreview()
+        }
+        let plus = button("+") { [weak self, weak duration] in
+            guard let self else { return }
+            self.draft.duration = min(10, self.draft.duration + 0.5)
+            duration?.text = self.editor.strings.duration(self.draft.duration)
+            self.updatePreview()
+        }
+        for button in [minus, plus] {
+            if #available(iOS 26.0, *) { button.configuration = .glass() }
+            else { button.configuration = .tinted() }
+            button.configuration?.title = button === minus ? "−" : "+"
+            button.widthAnchor.constraint(equalToConstant: 44).isActive = true
+        }
+        let durationRow = UIStackView(arrangedSubviews: [label("Duration"), UIView(), minus, duration, plus])
+        durationRow.spacing = 4
+        controls.addArrangedSubview(durationRow)
         section("Audio", views: [
             button(draft.audioData == nil ? "Select Audio" : "Replace Audio", symbol: "waveform") { [weak self] in self?.selectFile("Audio") },
             button("Remove Audio", symbol: "trash") { [weak self] in self?.draft.audioData = nil; self?.audio = nil; self?.updatePreview() },
@@ -351,6 +513,38 @@ final class VideoBookendEditor: UIViewController, PHPickerViewControllerDelegate
         ], expanded: false)
         controls.addArrangedSubview(button("Remove", symbol: "trash") { [weak self] in self?.onDone?(nil); self?.dismiss(animated: true) })
     }
+    private func colorPalette() -> UIView {
+        let colors: [UIColor] = [editor.theme.primary, .systemGreen, .systemRed, .systemBlue, .systemYellow, .systemPurple, .white]
+        let selected = draft.primaryColor?.uiColor ?? draft.template.palette.0
+        var buttons: [UIView] = []
+        for color in colors {
+            let b = UIButton(type: .system)
+            b.configuration = .plain()
+            b.backgroundColor = color
+            b.layer.cornerRadius = 20
+            b.layer.borderWidth = color.isEqual(selected) ? 2.5 : 1
+            b.layer.borderColor = UIColor.white.withAlphaComponent(0.85).cgColor
+            b.tintColor = color == .white || color == .systemYellow ? .black : .white
+            b.configuration?.image = color.isEqual(selected) ? UIImage(systemName: "checkmark") : nil
+            b.widthAnchor.constraint(equalToConstant: 40).isActive = true
+            b.heightAnchor.constraint(equalToConstant: 40).isActive = true
+            b.accessibilityLabel = text("Primary")
+            b.addAction(UIAction { [weak self, weak b] _ in
+                guard let self else { return }
+                self.draft.primaryColor = VideoBookendColor(color)
+                if let stack = b?.superview as? UIStackView {
+                    for case let item as UIButton in stack.arrangedSubviews {
+                        item.configuration?.image = item === b ? UIImage(systemName: "checkmark") : nil
+                        item.layer.borderWidth = item === b ? 2.5 : 1
+                    }
+                }
+                self.updatePreview()
+            }, for: .touchUpInside)
+            buttons.append(b)
+        }
+        return carousel(buttons, height: 40)
+    }
+
     private func effectCarousel(entrance: Bool) -> UIView {
         carousel(VideoBookendEffect.allCases.map { effect in
             var c = draft
@@ -386,6 +580,7 @@ final class VideoBookendEditor: UIViewController, PHPickerViewControllerDelegate
         renderTask?.cancel(); generation += 1
         let request = generation
         let c = draft.validated
+        previewScrubber.maximumValue = Float(c.duration)
         time = 0
         audio?.stop()
         if let data = c.audioData { audio = try? AVAudioPlayer(data: data); if playing { audio?.play() } }
@@ -410,6 +605,8 @@ final class VideoBookendEditor: UIViewController, PHPickerViewControllerDelegate
                 let image = await Task.detached(priority: .userInitiated) { renderer.thumbnail(at: t) }.value
                 guard !Task.isCancelled, self.generation == request else { return }
                 self.preview.image = image
+                if !self.previewScrubber.isTracking { self.previewScrubber.value = Float(t) }
+                self.previewTimeLabel.text = VideoCutFormatting.shortTime(t) + " / " + VideoCutFormatting.shortTime(c.duration)
                 let fadeIn = c.audioFadeIn > 0 ? min(1, t / c.audioFadeIn) : 1
                 let fadeOut = c.audioFadeOut > 0 ? min(1, (c.duration - t) / c.audioFadeOut) : 1
                 self.audio?.volume = Float(c.audioVolume * max(0, min(fadeIn, fadeOut)))

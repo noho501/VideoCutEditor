@@ -570,7 +570,18 @@ public final class VideoCutViewController: UIViewController {
         content.textProperties.color = theme.textPrimary
         content.secondaryTextProperties.color = theme.textSecondary
         cell.contentConfiguration = content
-        cell.backgroundColor = theme.surface
+        cell.backgroundColor = .clear
+        cell.tintColor = theme.primary
+        content.textProperties.font = .preferredFont(forTextStyle: .headline)
+        content.imageProperties.cornerRadius = 8
+        cell.contentConfiguration = content
+        var background = UIBackgroundConfiguration.clear()
+        background.backgroundColor = value == nil ? theme.surface : theme.primary.withAlphaComponent(0.12)
+        background.cornerRadius = 14
+        background.strokeColor = value == nil ? theme.textSecondary.withAlphaComponent(0.25) : theme.primary
+        background.strokeWidth = value == nil ? 0.5 : 1
+        background.backgroundInsets = .init(top: 2, leading: 0, bottom: 8, trailing: 0)
+        cell.backgroundConfiguration = background
         cell.accessoryType = .disclosureIndicator
         return cell
     }
