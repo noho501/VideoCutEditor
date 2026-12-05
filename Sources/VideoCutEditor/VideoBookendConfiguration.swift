@@ -107,3 +107,37 @@ public struct VideoBookendConfiguration: Codable, Hashable, Sendable {
         return copy
     }
 }
+
+/// Store media-containing preferences in Application Support rather than UserDefaults.
+enum VideoBookendPreferences {
+    static func load(isIntro: Bool) -> VideoBookendConfiguration? {
+        guard let url = try? fileURL(isIntro: isIntro),
+              let data = try? Data(contentsOf: url),
+              let configuration = try? JSONDecoder().decode(VideoBookendConfiguration.self, from: data) else {
+            return nil
+        }
+        return configuration.validated
+    }
+
+    static func save(_ configuration: VideoBookendConfiguration?, isIntro: Bool) throws {
+        let url = try fileURL(isIntro: isIntro)
+        try FileManager.default.createDirectory(
+            at: url.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        // Encoding nil records removal so a previous selection cannot return.
+        let data = try JSONEncoder().encode(configuration?.validated)
+        try data.write(to: url, options: .atomic)
+    }
+
+    private static func fileURL(isIntro: Bool) throws -> URL {
+        let directory = try FileManager.default.url(
+            for: .applicationSupportDirectory,
+            in: .userDomainMask,
+            appropriateFor: nil,
+            create: true
+        )
+        return directory.appendingPathComponent("VideoCutEditor/BookendPreferences", isDirectory: true)
+            .appendingPathComponent(isIntro ? "intro.json" : "outro.json")
+    }
+}

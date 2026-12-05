@@ -72,8 +72,8 @@ public final class VideoCutViewController: UIViewController {
 
     public init(videoURL: URL, cuts: [VideoCut], configuration: VideoCutEditorConfiguration = .init()) {
         self.editorConfiguration = configuration
-        self.introConfiguration = configuration.intro
-        self.outroConfiguration = configuration.outro
+        self.introConfiguration = configuration.intro ?? VideoBookendPreferences.load(isIntro: true)
+        self.outroConfiguration = configuration.outro ?? VideoBookendPreferences.load(isIntro: false)
         self.videoURL = videoURL
         self.asset = AVURLAsset(url: videoURL)
         self.cuts = cuts
@@ -533,6 +533,11 @@ public final class VideoCutViewController: UIViewController {
         editor.onDone = { [weak self] value in
             guard let self else { return }
             if isIntro { self.introConfiguration = value } else { self.outroConfiguration = value }
+            do {
+                try VideoBookendPreferences.save(value, isIntro: isIntro)
+            } catch {
+                NSLog("Unable to save bookend preference: %@", error.localizedDescription)
+            }
             self.previewCache = nil
             self.refreshBookends()
             self.cutsTableView.reloadData()
