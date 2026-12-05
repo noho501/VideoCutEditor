@@ -33,9 +33,11 @@ final class VideoBookendEditor: UIViewController, PHPickerViewControllerDelegate
     private weak var removeAudioButton: UIButton?
     private var importKind = "Logo"
     private weak var backgroundImageCard: UIButton?
+    private var backgroundImageThumbnailTask: Task<Void, Never>?
     private var colorChange: ((VideoBookendColor) -> Void)?
     private var thumbnailTasks: [Task<Void, Never>] = []
     private var disclosureSummaries: [String: UILabel] = [:]
+    private var expandedSections: Set<String> = []
     private var disclosureButtons: [String: UIButton] = [:]
     private var templateButtons: [VideoBookendTemplate: UIButton] = [:]
 
@@ -226,11 +228,11 @@ final class VideoBookendEditor: UIViewController, PHPickerViewControllerDelegate
         l.numberOfLines = 0
         return l
     }
-    private func section(_ title: String, views: [UIView], expanded: Bool = true, initiallyExpanded: Bool = false, summary: String? = nil, symbol: String? = nil) {
+    private func section(_ title: String, views: [UIView], expanded: Bool = true, summary: String? = nil, symbol: String? = nil) {
         let body = UIStackView(arrangedSubviews: views)
         body.axis = .vertical
         body.spacing = 10
-        body.isHidden = !(expanded || initiallyExpanded)
+        body.isHidden = !(expanded || expandedSections.contains(title))
         let stack = UIStackView()
         stack.axis = .vertical
         stack.spacing = 8
@@ -255,9 +257,14 @@ final class VideoBookendEditor: UIViewController, PHPickerViewControllerDelegate
             let header = UIStackView(arrangedSubviews: [heading, detail, chevron])
             header.spacing = 8
             heading.setContentCompressionResistancePriority(.required, for: .horizontal)
-            let toggle = UIAction { [weak body, weak chevron] _ in
+            let toggle = UIAction { [weak self, weak body, weak chevron] _ in
                 guard let body else { return }
                 body.isHidden.toggle()
+                if body.isHidden {
+                    self?.expandedSections.remove(title)
+                } else {
+                    self?.expandedSections.insert(title)
+                }
                 chevron?.image = UIImage(systemName: body.isHidden ? "chevron.right" : "chevron.down")
             }
             heading.addAction(toggle, for: .touchUpInside)
@@ -468,10 +475,12 @@ final class VideoBookendEditor: UIViewController, PHPickerViewControllerDelegate
         logoButton.layer.borderWidth = 0.5
         logoButton.layer.borderColor = editor.theme.textSecondary.withAlphaComponent(0.3).cgColor
         controls.addArrangedSubview(logoButton)
-        section("Logo Size", views: [
-            slider("Logo Size", value: draft.logoSize, range: 0.08...0.6) { [weak self] in self?.draft.logoSize = $0 },
-            button("Remove Logo", symbol: "trash") { [weak self] in self?.draft.logoData = nil; self?.buildControls(); self?.updatePreview() }
-        ], expanded: false, initiallyExpanded: draft.logoData != nil, symbol: "photo")
+        if draft.logoData != nil {
+            section("Logo Size", views: [
+                slider("Logo Size", value: draft.logoSize, range: 0.08...0.6) { [weak self] in self?.draft.logoSize = $0 },
+                button("Remove Logo", symbol: "trash") { [weak self] in self?.draft.logoData = nil; self?.buildControls(); self?.updatePreview() }
+            ], expanded: false, symbol: "photo")
+        }
         controls.addArrangedSubview(
             field("Title", value: draft.title.text) { [weak self] in self?.draft.title.text = $0 }
         )
@@ -495,6 +504,11 @@ final class VideoBookendEditor: UIViewController, PHPickerViewControllerDelegate
             c.title.isVisible = false; c.subtitle.isVisible = false; c.logoData = nil
             let card = visualChoice(type.rawValue, config: c, selected: draft.background == type, placeholderSymbol: type == .image && draft.backgroundImageData == nil ? "photo.badge.plus" : nil) { [weak self] in
                 self?.draft.background = type
+                if type == .templateDefault {
+                    self?.expandedSections.remove("Background Settings")
+                } else {
+                    self?.expandedSections.insert("Background Settings")
+                }
                 self?.buildControls()
                 if type == .image, let self, self.draft.backgroundImageData == nil,
                    let source = self.backgroundImageCard {
@@ -504,7 +518,10 @@ final class VideoBookendEditor: UIViewController, PHPickerViewControllerDelegate
                 }
                 self?.updatePreview()
             }
-            if type == .image { backgroundImageCard = card }
+            if type == .image {
+                backgroundImageCard = card
+                backgroundImageThumbnailTask = thumbnailTasks.last
+            }
             card.configuration?.title = nil
             card.accessibilityLabel = text(type.rawValue)
             return card
@@ -516,23 +533,34 @@ final class VideoBookendEditor: UIViewController, PHPickerViewControllerDelegate
         case .solid:
             section("Background Settings", views: [
                 swatch("First Color", color: draft.backgroundColor) { [weak self] in self?.draft.backgroundColor = $0 }
-            ], expanded: false, initiallyExpanded: true, summary: draft.background.rawValue, symbol: "photo.on.rectangle")
+            ], expanded: false, summary: draft.background.rawValue, symbol: "photo.on.rectangle")
         case .gradient:
             section("Background Settings", views: [
                 row([
                     swatch("First Color", color: draft.backgroundColor) { [weak self] in self?.draft.backgroundColor = $0 },
                     swatch("Second Color", color: draft.gradientColor) { [weak self] in self?.draft.gradientColor = $0 }
                 ])
-            ], expanded: false, initiallyExpanded: true, summary: draft.background.rawValue, symbol: "photo.on.rectangle")
+            ], expanded: false, summary: draft.background.rawValue, symbol: "photo.on.rectangle")
         case .image:
             section("Background Settings", views: [
                 row([
                     imageSelectionButton("Select Image", symbol: "photo", kind: "Background"),
-                    button("Remove Image", symbol: "trash") { [weak self] in self?.draft.backgroundImageData = nil; self?.updatePreview() }
+                    button("Remove Image", symbol: "trash") { [weak self] in
+                        guard let self else { return }
+                        self.draft.backgroundImageData = nil
+                        // Prevent a pending thumbnail from restoring the removed image.
+                        self.backgroundImageThumbnailTask?.cancel()
+                        self.backgroundImageThumbnailTask = nil
+                        self.backgroundImageCard?.configuration?.image = UIImage(
+                            systemName: "photo.badge.plus",
+                            withConfiguration: UIImage.SymbolConfiguration(pointSize: 28, weight: .regular)
+                        )
+                        self.updatePreview()
+                    }
                 ]),
                 slider("Blur", value: draft.blur, range: 0...40) { [weak self] in self?.draft.blur = $0 },
                 slider("Dark Overlay", value: draft.darkOverlay, range: 0...1) { [weak self] in self?.draft.darkOverlay = $0 }
-            ], expanded: false, initiallyExpanded: true, summary: draft.background.rawValue, symbol: "photo.on.rectangle")
+            ], expanded: false, summary: draft.background.rawValue, symbol: "photo.on.rectangle")
         }
         section("Theme Colors", views: [colorPalette()])
         section("Custom Colors", views: [
@@ -776,8 +804,14 @@ final class VideoBookendEditor: UIViewController, PHPickerViewControllerDelegate
             updatePreview()
             return
         }
-        if kind == "Logo" { draft.logoData = data }
-        else { draft.backgroundImageData = data; draft.background = .image }
+        if kind == "Logo" {
+            draft.logoData = data
+            expandedSections.insert("Logo Size")
+        } else {
+            draft.backgroundImageData = data
+            draft.background = .image
+            expandedSections.insert("Background Settings")
+        }
         buildControls(); updatePreview()
     }
     func colorPickerViewControllerDidSelectColor(_ viewController: UIColorPickerViewController) {
