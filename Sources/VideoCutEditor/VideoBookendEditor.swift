@@ -29,6 +29,8 @@ final class VideoBookendEditor: UIViewController, PHPickerViewControllerDelegate
     private var looping = true
     private var time: Double = 0
     private var audio: AVAudioPlayer?
+    private weak var selectAudioButton: UIButton?
+    private weak var removeAudioButton: UIButton?
     private var importKind = "Logo"
     private weak var backgroundImageCard: UIButton?
     private var colorChange: ((VideoBookendColor) -> Void)?
@@ -571,15 +573,32 @@ final class VideoBookendEditor: UIViewController, PHPickerViewControllerDelegate
         let durationRow = UIStackView(arrangedSubviews: [label("Duration"), UIView(), minus, duration, plus])
         durationRow.spacing = 4
         controls.addArrangedSubview(durationRow)
+        let selectAudio = button("Select Audio", symbol: "waveform") { [weak self] in self?.selectFile("Audio") }
+        let removeAudio = button("Remove Audio", symbol: "trash") { [weak self] in
+            guard let self else { return }
+            self.draft.audioData = nil
+            self.audio?.stop()
+            self.audio = nil
+            self.refreshAudioControls()
+            self.updatePreview()
+        }
+        selectAudioButton = selectAudio
+        removeAudioButton = removeAudio
+        refreshAudioControls()
         section("Audio", views: [
-            button(draft.audioData == nil ? "Select Audio" : "Replace Audio", symbol: "waveform") { [weak self] in self?.selectFile("Audio") },
-            button("Remove Audio", symbol: "trash") { [weak self] in self?.draft.audioData = nil; self?.audio = nil; self?.updatePreview() },
+            row([selectAudio, removeAudio]),
             slider("Volume", value: draft.audioVolume, range: 0...1) { [weak self] in self?.draft.audioVolume = $0 },
             slider("Fade In", value: draft.audioFadeIn, range: 0...2) { [weak self] in self?.draft.audioFadeIn = $0 },
             slider("Fade Out", value: draft.audioFadeOut, range: 0...2) { [weak self] in self?.draft.audioFadeOut = $0 }
         ], expanded: false)
         controls.addArrangedSubview(button("Remove", symbol: "trash") { [weak self] in self?.onDone?(nil); self?.dismiss(animated: true) })
     }
+    private func refreshAudioControls() {
+        let hasAudio = draft.audioData != nil
+        selectAudioButton?.configuration?.title = text(hasAudio ? "Replace Audio" : "Select Audio")
+        removeAudioButton?.isHidden = !hasAudio
+    }
+
     private func colorPalette() -> UIView {
         let selected = draft.primaryColor?.uiColor ?? draft.template.palette.0
         let candidates: [UIColor] = [editor.theme.primary, .systemGreen, .systemRed, .systemBlue, .systemYellow, .systemPurple, .white]
@@ -740,8 +759,15 @@ final class VideoBookendEditor: UIViewController, PHPickerViewControllerDelegate
             let alert = UIAlertController(title: editor.strings.previewError, message: text("Unable to read this asset."), preferredStyle: .alert)
             alert.addAction(UIAlertAction(title: editor.strings.ok, style: .default)); present(alert, animated: true); return
         }
-        if kind == "Audio" { draft.audioData = data; draft.audioFileExtension = ext }
-        else if kind == "Logo" { draft.logoData = data }
+        if kind == "Audio" {
+            draft.audioData = data
+            draft.audioFileExtension = ext
+            // Keep the existing controls, disclosure state, and scroll position.
+            refreshAudioControls()
+            updatePreview()
+            return
+        }
+        if kind == "Logo" { draft.logoData = data }
         else { draft.backgroundImageData = data; draft.background = .image }
         buildControls(); updatePreview()
     }
