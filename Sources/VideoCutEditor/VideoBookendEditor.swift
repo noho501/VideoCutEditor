@@ -163,7 +163,6 @@ final class VideoBookendEditor: UIViewController, PHPickerViewControllerDelegate
             controls.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: -32)
         ])
         buildControls()
-        updatePreview()
     }
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
@@ -675,14 +674,24 @@ final class VideoBookendEditor: UIViewController, PHPickerViewControllerDelegate
         previewScrubber.maximumValue = Float(c.duration)
         time = 0
         audio?.stop()
-        if let data = c.audioData { audio = try? AVAudioPlayer(data: data); if playing { audio?.play() } }
-        else { audio = nil }
+        if let data = c.audioData {
+            audio = try? AVAudioPlayer(data: data)
+            audio?.volume = c.audioFadeIn > 0 ? 0 : Float(c.audioVolume)
+            audio?.prepareToPlay()
+        } else {
+            audio = nil
+        }
         let scale = min(1, 720 / max(outputSize.width, outputSize.height))
         let size = CGSize(width: outputSize.width * scale, height: outputSize.height * scale)
         renderTask = Task { [weak self] in
             // Coalesce rapid slider/keyboard updates before rasterizing static layers.
             do { try await Task.sleep(nanoseconds: 16_000_000) } catch { return }
             let renderer = await Task.detached(priority: .userInitiated) { VideoBookendRenderer(configuration: c, size: size) }.value
+            guard !Task.isCancelled else { return }
+            if let self, self.generation == request, self.playing {
+                self.audio?.currentTime = self.time
+                self.audio?.play()
+            }
             var previous = CACurrentMediaTime()
             while !Task.isCancelled {
                 guard let self, self.generation == request else { return }
