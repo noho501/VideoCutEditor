@@ -30,6 +30,7 @@ final class VideoBookendEditor: UIViewController, PHPickerViewControllerDelegate
     private var time: Double = 0
     private var audio: AVAudioPlayer?
     private var importKind = "Logo"
+    private weak var backgroundImageCard: UIButton?
     private var colorChange: ((VideoBookendColor) -> Void)?
     private var thumbnailTasks: [Task<Void, Never>] = []
     private var disclosureSummaries: [String: UILabel] = [:]
@@ -224,11 +225,11 @@ final class VideoBookendEditor: UIViewController, PHPickerViewControllerDelegate
         l.numberOfLines = 0
         return l
     }
-    private func section(_ title: String, views: [UIView], expanded: Bool = true, summary: String? = nil, symbol: String? = nil) {
+    private func section(_ title: String, views: [UIView], expanded: Bool = true, initiallyExpanded: Bool = false, summary: String? = nil, symbol: String? = nil) {
         let body = UIStackView(arrangedSubviews: views)
         body.axis = .vertical
         body.spacing = 10
-        body.isHidden = !expanded
+        body.isHidden = !(expanded || initiallyExpanded)
         let stack = UIStackView()
         stack.axis = .vertical
         stack.spacing = 8
@@ -246,7 +247,7 @@ final class VideoBookendEditor: UIViewController, PHPickerViewControllerDelegate
             detail.textAlignment = .right
             detail.lineBreakMode = .byTruncatingTail
             detail.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-            let chevron = UIImageView(image: UIImage(systemName: "chevron.right"))
+            let chevron = UIImageView(image: UIImage(systemName: body.isHidden ? "chevron.right" : "chevron.down"))
             chevron.tintColor = editor.theme.textSecondary
             chevron.contentMode = .scaleAspectFit
             chevron.widthAnchor.constraint(equalToConstant: 12).isActive = true
@@ -444,7 +445,7 @@ final class VideoBookendEditor: UIViewController, PHPickerViewControllerDelegate
             return b
         }
         section("Template", views: [carousel(templates)])
-        let logoButton = button("Logo", symbol: "photo.badge.plus") { [weak self] in self?.selectImage("Logo") }
+        let logoButton = imageSelectionButton("Logo", symbol: "photo.badge.plus", kind: "Logo")
         logoButton.configuration?.subtitle = text(draft.logoData == nil ? "Select / Replace" : "Custom Image")
         logoButton.configuration?.baseForegroundColor = editor.theme.textPrimary
         logoButton.configuration?.image = draft.logoData.flatMap(UIImage.init(data:))?.preparingThumbnail(of: CGSize(width: 56, height: 56)) ?? UIImage(systemName: "photo.badge.plus")
@@ -468,28 +469,45 @@ final class VideoBookendEditor: UIViewController, PHPickerViewControllerDelegate
             c.title.isVisible = false; c.subtitle.isVisible = false; c.logoData = nil
             let card = visualChoice(type.rawValue, config: c, selected: draft.background == type, placeholderSymbol: type == .image && draft.backgroundImageData == nil ? "photo.badge.plus" : nil) { [weak self] in
                 self?.draft.background = type
-                self?.updateSummary("Background Settings", value: type.rawValue)
-                if type == .image && self?.draft.backgroundImageData == nil { self?.selectImage("Background") }
+                self?.buildControls()
+                if type == .image, let self, self.draft.backgroundImageData == nil,
+                   let source = self.backgroundImageCard {
+                    // Rebuilding controls replaces the tapped card; anchor to its new instance.
+                    self.view.layoutIfNeeded()
+                    self.selectImage("Background", source: source)
+                }
                 self?.updatePreview()
             }
+            if type == .image { backgroundImageCard = card }
             card.configuration?.title = nil
             card.accessibilityLabel = text(type.rawValue)
             return card
         }
         section("Background", views: [carousel(backgrounds, height: 58)])
-        section("Background Settings", views: [
-            row([swatch("First Color", color: draft.backgroundColor) { [weak self] in self?.draft.backgroundColor = $0 },
-                 swatch("Second Color", color: draft.gradientColor) { [weak self] in self?.draft.gradientColor = $0 }]),
-            choices("Gradient Direction", value: draft.gradientDirection) { [weak self] in self?.draft.gradientDirection = $0 },
-            button("Select Image", symbol: "photo") { [weak self] in self?.selectImage("Background") },
-            button("Remove Image", symbol: "trash") { [weak self] in self?.draft.backgroundImageData = nil; self?.updatePreview() },
-            toggle("Aspect Fill", value: draft.imageAspectFill) { [weak self] in self?.draft.imageAspectFill = $0 },
-            slider("Image Scale", value: draft.imageScale, range: 0.5...3) { [weak self] in self?.draft.imageScale = $0 },
-            slider("Horizontal Position", value: draft.imagePositionX, range: -1...1) { [weak self] in self?.draft.imagePositionX = $0 },
-            slider("Vertical Position", value: draft.imagePositionY, range: -1...1) { [weak self] in self?.draft.imagePositionY = $0 },
-            slider("Blur", value: draft.blur, range: 0...40) { [weak self] in self?.draft.blur = $0 },
-            slider("Dark Overlay", value: draft.darkOverlay, range: 0...1) { [weak self] in self?.draft.darkOverlay = $0 }
-        ], expanded: false, summary: draft.background.rawValue, symbol: "photo.on.rectangle")
+        switch draft.background {
+        case .templateDefault:
+            break
+        case .solid:
+            section("Background Settings", views: [
+                swatch("First Color", color: draft.backgroundColor) { [weak self] in self?.draft.backgroundColor = $0 }
+            ], expanded: false, initiallyExpanded: true, summary: draft.background.rawValue, symbol: "photo.on.rectangle")
+        case .gradient:
+            section("Background Settings", views: [
+                row([
+                    swatch("First Color", color: draft.backgroundColor) { [weak self] in self?.draft.backgroundColor = $0 },
+                    swatch("Second Color", color: draft.gradientColor) { [weak self] in self?.draft.gradientColor = $0 }
+                ])
+            ], expanded: false, initiallyExpanded: true, summary: draft.background.rawValue, symbol: "photo.on.rectangle")
+        case .image:
+            section("Background Settings", views: [
+                row([
+                    imageSelectionButton("Select Image", symbol: "photo", kind: "Background"),
+                    button("Remove Image", symbol: "trash") { [weak self] in self?.draft.backgroundImageData = nil; self?.updatePreview() }
+                ]),
+                slider("Blur", value: draft.blur, range: 0...40) { [weak self] in self?.draft.blur = $0 },
+                slider("Dark Overlay", value: draft.darkOverlay, range: 0...1) { [weak self] in self?.draft.darkOverlay = $0 }
+            ], expanded: false, initiallyExpanded: true, summary: draft.background.rawValue, symbol: "photo.on.rectangle")
+        }
         section("Theme Colors", views: [colorPalette()])
         section("Custom Colors", views: [
             row([swatch("Primary", color: draft.primaryColor ?? VideoBookendColor(draft.template.palette.0)) { [weak self] in self?.draft.primaryColor = $0 },
@@ -654,7 +672,16 @@ final class VideoBookendEditor: UIViewController, PHPickerViewControllerDelegate
             }
         }
     }
-    private func selectImage(_ kind: String) {
+    private func imageSelectionButton(_ title: String, symbol: String, kind: String) -> UIButton {
+        let control = button(title, symbol: symbol) {}
+        control.addAction(UIAction { [weak self, weak control] _ in
+            guard let self, let control else { return }
+            self.selectImage(kind, source: control)
+        }, for: .touchUpInside)
+        return control
+    }
+
+    private func selectImage(_ kind: String, source: UIView) {
         importKind = kind
         let alert = UIAlertController(title: text(kind), message: nil, preferredStyle: .actionSheet)
         alert.addAction(UIAlertAction(title: text("Photo Library"), style: .default) { [weak self] _ in
@@ -664,8 +691,8 @@ final class VideoBookendEditor: UIViewController, PHPickerViewControllerDelegate
         })
         alert.addAction(UIAlertAction(title: text("Files"), style: .default) { [weak self] _ in self?.selectFile(kind) })
         alert.addAction(UIAlertAction(title: editor.strings.cancel, style: .cancel))
-        alert.popoverPresentationController?.sourceView = view
-        alert.popoverPresentationController?.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)
+        alert.popoverPresentationController?.sourceView = source
+        alert.popoverPresentationController?.sourceRect = source.bounds
         present(alert, animated: true)
     }
     private func selectFile(_ kind: String) {
