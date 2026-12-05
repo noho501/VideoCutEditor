@@ -509,18 +509,16 @@ public final class VideoCutViewController: UIViewController {
             button.configuration?.imagePlacement = .top
             button.configuration?.cornerStyle = .medium
             button.addAction(UIAction { [weak self] _ in self?.editBookend(isIntro: isIntro) }, for: .touchUpInside)
-            timelineContainer.addSubview(button)
-            button.widthAnchor.constraint(equalToConstant: (isIntro ? editorConfiguration.introEnabled : editorConfiguration.outroEnabled) ? 64 : 0).isActive = true
-            button.topAnchor.constraint(equalTo: timelineContainer.topAnchor).isActive = true
-            button.bottomAnchor.constraint(equalTo: timelineContainer.bottomAnchor).isActive = true
         }
-        introTimelineButton.leadingAnchor.constraint(equalTo: timelineContainer.leadingAnchor).isActive = true
-        outroTimelineButton.trailingAnchor.constraint(equalTo: timelineContainer.trailingAnchor).isActive = true
+        timeline.setBookendViews(
+            intro: editorConfiguration.introEnabled ? introTimelineButton : nil,
+            outro: editorConfiguration.outroEnabled ? outroTimelineButton : nil
+        )
         refreshBookends()
         NSLayoutConstraint.activate([
             timeline.topAnchor.constraint(equalTo: timelineContainer.topAnchor),
-            timeline.leadingAnchor.constraint(equalTo: introTimelineButton.trailingAnchor, constant: 4),
-            timeline.trailingAnchor.constraint(equalTo: outroTimelineButton.leadingAnchor, constant: -4),
+            timeline.leadingAnchor.constraint(equalTo: timelineContainer.leadingAnchor),
+            timeline.trailingAnchor.constraint(equalTo: timelineContainer.trailingAnchor),
             timeline.bottomAnchor.constraint(equalTo: timelineContainer.bottomAnchor)
         ])
         timelineView = timeline
