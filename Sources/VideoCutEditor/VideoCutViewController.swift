@@ -8,6 +8,12 @@ import AVKit
 
 @MainActor
 public final class VideoCutViewController: UIViewController {
+    public private(set) var introConfiguration: VideoBookendConfiguration?
+    public private(set) var outroConfiguration: VideoBookendConfiguration?
+    public var onBookendsChanged: ((VideoBookendConfiguration?, VideoBookendConfiguration?) -> Void)?
+    private var bookendOutputSize = CGSize(width: 1920, height: 1080)
+    private let introTimelineButton = UIButton(type: .system)
+    private let outroTimelineButton = UIButton(type: .system)
     public var onExportCompleted: ((URL) -> Void)?
 
     private let editorConfiguration: VideoCutEditorConfiguration
@@ -66,6 +72,8 @@ public final class VideoCutViewController: UIViewController {
 
     public init(videoURL: URL, cuts: [VideoCut], configuration: VideoCutEditorConfiguration = .init()) {
         self.editorConfiguration = configuration
+        self.introConfiguration = configuration.intro ?? VideoBookendPreferences.load(isIntro: true)
+        self.outroConfiguration = configuration.outro ?? VideoBookendPreferences.load(isIntro: false)
         self.videoURL = videoURL
         self.asset = AVURLAsset(url: videoURL)
         self.cuts = cuts
@@ -105,7 +113,11 @@ public final class VideoCutViewController: UIViewController {
     public override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         updateAdaptiveLayout(for: view.bounds.size)
+        view.layoutIfNeeded()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
         playerLayer.frame = videoContainer.bounds
+        CATransaction.commit()
     }
 
     private func setupUI() {
@@ -264,6 +276,7 @@ public final class VideoCutViewController: UIViewController {
             let width = abs(transformedSize.width)
             let height = abs(transformedSize.height)
             guard width > 0, height > 0, let self else { return }
+            self.bookendOutputSize = CGSize(width: width, height: height)
             self.videoAspectConstraint?.isActive = false
             self.videoAspectConstraint = self.videoContainer.heightAnchor.constraint(
                 equalTo: self.videoContainer.widthAnchor,
@@ -475,7 +488,7 @@ public final class VideoCutViewController: UIViewController {
             guard let self, let index = self.timelineView?.selectedCutIndex,
                   self.cuts.indices.contains(index) else { return }
             self.cuts[index] = cut
-            self.cutsTableView.reloadRows(at: [IndexPath(row: index, section: 0)], with: .none)
+            self.cutsTableView.reloadRows(at: [IndexPath(row: index, section: 1)], with: .none)
             self.synchronizeSelectedCell(index, scroll: false)
         }
         timeline.onInteractionChanged = { [weak self] interaction in
@@ -490,6 +503,18 @@ public final class VideoCutViewController: UIViewController {
         }
         // Both timeline taps and table taps select the same cut.
         timelineContainer.addSubview(timeline)
+        for (button, isIntro) in [(introTimelineButton, true), (outroTimelineButton, false)] {
+            button.translatesAutoresizingMaskIntoConstraints = false
+            button.configuration = .tinted()
+            button.configuration?.imagePlacement = .top
+            button.configuration?.cornerStyle = .medium
+            button.addAction(UIAction { [weak self] _ in self?.editBookend(isIntro: isIntro) }, for: .touchUpInside)
+        }
+        timeline.setBookendViews(
+            intro: editorConfiguration.introEnabled ? introTimelineButton : nil,
+            outro: editorConfiguration.outroEnabled ? outroTimelineButton : nil
+        )
+        refreshBookends()
         NSLayoutConstraint.activate([
             timeline.topAnchor.constraint(equalTo: timelineContainer.topAnchor),
             timeline.leadingAnchor.constraint(equalTo: timelineContainer.leadingAnchor),
@@ -497,6 +522,71 @@ public final class VideoCutViewController: UIViewController {
             timeline.bottomAnchor.constraint(equalTo: timelineContainer.bottomAnchor)
         ])
         timelineView = timeline
+    }
+
+
+    private func editBookend(isIntro: Bool) {
+        guard interactionState != .exporting else { return }
+        player.pause()
+        let editor = VideoBookendEditor(configuration: isIntro ? introConfiguration : outroConfiguration,
+                                       isIntro: isIntro, outputSize: bookendOutputSize, editor: editorConfiguration)
+        editor.onDone = { [weak self] value in
+            guard let self else { return }
+            if isIntro { self.introConfiguration = value } else { self.outroConfiguration = value }
+            do {
+                try VideoBookendPreferences.save(value, isIntro: isIntro)
+            } catch {
+                NSLog("Unable to save bookend preference: %@", error.localizedDescription)
+            }
+            self.previewCache = nil
+            self.refreshBookends()
+            self.cutsTableView.reloadData()
+            self.onBookendsChanged?(self.introConfiguration, self.outroConfiguration)
+        }
+        let navigation = UINavigationController(rootViewController: editor)
+        navigation.modalPresentationStyle = .fullScreen
+        present(navigation, animated: true)
+    }
+
+    private func refreshBookends() {
+        for (button, value, isIntro) in [(introTimelineButton, introConfiguration, true), (outroTimelineButton, outroConfiguration, false)] {
+            let enabled = isIntro ? editorConfiguration.introEnabled : editorConfiguration.outroEnabled
+            button.isHidden = !enabled
+            button.configuration?.title = (value == nil ? (isIntro ? "+ Add Intro" : "+ Add Outro") : (isIntro ? "Intro" : "Outro")).localized(in: editorConfiguration.language)
+            button.configuration?.image = value.flatMap {
+                VideoBookendRenderer(configuration: $0, size: CGSize(width: 56, height: 32)).thumbnail(at: $0.duration / 2)
+            }
+            button.configuration?.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+                var result = incoming; result.font = .preferredFont(forTextStyle: .caption2); return result
+            }
+        }
+    }
+
+    private func bookendCell(isIntro: Bool) -> UITableViewCell {
+        let cell = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
+        let value = isIntro ? introConfiguration : outroConfiguration
+        var content = cell.defaultContentConfiguration()
+        content.text = (value == nil ? (isIntro ? "+ Add Intro" : "+ Add Outro") : (isIntro ? "Intro" : "Outro")).localized(in: editorConfiguration.language)
+        content.secondaryText = value.map { $0.template.rawValue.localized(in: editorConfiguration.language) + " · " + strings.duration($0.validated.duration) }
+        content.image = value.flatMap { VideoBookendRenderer(configuration: $0, size: CGSize(width: 100, height: 56)).thumbnail(at: $0.duration / 2) } ?? UIImage(systemName: "plus.rectangle")
+        content.imageProperties.maximumSize = CGSize(width: 80, height: 50)
+        content.textProperties.color = theme.textPrimary
+        content.secondaryTextProperties.color = theme.textSecondary
+        cell.contentConfiguration = content
+        cell.backgroundColor = .clear
+        cell.tintColor = theme.primary
+        content.textProperties.font = .preferredFont(forTextStyle: .headline)
+        content.imageProperties.cornerRadius = 8
+        cell.contentConfiguration = content
+        var background = UIBackgroundConfiguration.clear()
+        background.backgroundColor = value == nil ? theme.surface : theme.primary.withAlphaComponent(0.12)
+        background.cornerRadius = 14
+        background.strokeColor = value == nil ? theme.textSecondary.withAlphaComponent(0.25) : theme.primary
+        background.strokeWidth = value == nil ? 0.5 : 1
+        background.backgroundInsets = .init(top: 2, leading: 0, bottom: 8, trailing: 0)
+        cell.backgroundConfiguration = background
+        cell.accessoryType = .disclosureIndicator
+        return cell
     }
 
     private func normalizeCuts() {
@@ -543,7 +633,7 @@ public final class VideoCutViewController: UIViewController {
         }
 
         cutsTableView.performBatchUpdates({
-            cutsTableView.deleteRows(at: [IndexPath(row: index, section: 0)], with: .automatic)
+            cutsTableView.deleteRows(at: [IndexPath(row: index, section: 1)], with: .automatic)
         }, completion: { [weak self] _ in
             guard let self else { return }
             // Refresh remaining rows so their numbering ("1.", "2.", ...) stays correct.
@@ -559,7 +649,7 @@ public final class VideoCutViewController: UIViewController {
             }
             return
         }
-        let indexPath = IndexPath(row: index, section: 0)
+        let indexPath = IndexPath(row: index, section: 1)
         cutsTableView.selectRow(at: indexPath, animated: false, scrollPosition: .none)
         if scroll {
             cutsTableView.scrollToRow(at: indexPath, at: .none, animated: true)
@@ -617,7 +707,7 @@ public final class VideoCutViewController: UIViewController {
         timelineView?.setCurrentTime(center)
         finishScrubSeek(at: center)
         updatePlayButton()
-        cutsTableView.scrollToRow(at: IndexPath(row: index, section: 0), at: .bottom, animated: true)
+        cutsTableView.scrollToRow(at: IndexPath(row: index, section: 1), at: .bottom, animated: true)
     }
 
     @objc private func previewFinalTapped() {
@@ -652,7 +742,7 @@ public final class VideoCutViewController: UIViewController {
             // Do not hold the editor alive while composition/export is suspended.
             defer { self?.finishPreviewPreparation(requestID) }
             do {
-                let clips = selectedCuts.map { cut in
+                var clips = selectedCuts.map { cut in
                     TransitionClip(
                         asset: sourceAsset,
                         timeRange: CMTimeRange(
@@ -661,6 +751,11 @@ public final class VideoCutViewController: UIViewController {
                         )
                     )
                 }
+                guard let owner = self else { return }
+                clips = try await owner.exporter.bookendSession.addingBookends(
+                    to: clips, source: sourceAsset,
+                    intro: owner.editorConfiguration.introEnabled ? owner.introConfiguration : nil,
+                    outro: owner.editorConfiguration.outroEnabled ? owner.outroConfiguration : nil)
                 let result = try await TransitionCompositionBuilder.build(clips: clips, settings: settings)
                 try Task.checkCancellation()
                 // Play the composition directly: no render-to-file step, so the
@@ -691,7 +786,6 @@ public final class VideoCutViewController: UIViewController {
         let item = AVPlayerItem(asset: composition.composition)
         item.videoComposition = composition.videoComposition
         item.audioMix = composition.audioMix
-        item.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero) { _ in }
         let preview = CutPreviewViewController(configuration: editorConfiguration)
         preview.player = AVPlayer(playerItem: item)
         preview.modalPresentationStyle = .fullScreen
@@ -758,6 +852,8 @@ public final class VideoCutViewController: UIViewController {
             sourceURL: videoURL,
             cuts: cuts,
             transitionSettings: transitionSettings,
+            intro: editorConfiguration.introEnabled ? introConfiguration : nil,
+            outro: editorConfiguration.outroEnabled ? outroConfiguration : nil,
             outputURL: outputURL,
             progress: { [weak self] value in
                 Task { @MainActor in self?.progressView.progress = value }
@@ -927,11 +1023,15 @@ public final class VideoCutViewController: UIViewController {
 }
 
 extension VideoCutViewController: UITableViewDataSource, UITableViewDelegate, UITableViewDragDelegate {
+    public func numberOfSections(in tableView: UITableView) -> Int { 3 }
     public func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        cuts.count
+        if section == 0 { return editorConfiguration.introEnabled ? 1 : 0 }
+        if section == 2 { return editorConfiguration.outroEnabled ? 1 : 0 }
+        return cuts.count
     }
 
     public func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        if indexPath.section != 1 { return bookendCell(isIntro: indexPath.section == 0) }
         let identifier = "CutCell"
         let cell = tableView.dequeueReusableCell(withIdentifier: identifier)
             ?? UITableViewCell(style: .subtitle, reuseIdentifier: identifier)
@@ -975,6 +1075,7 @@ extension VideoCutViewController: UITableViewDataSource, UITableViewDelegate, UI
     }
 
     public func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        if indexPath.section != 1 { editBookend(isIntro: indexPath.section == 0); return }
         selectedHigligh(for: indexPath.row)
     }
 
@@ -983,7 +1084,7 @@ extension VideoCutViewController: UITableViewDataSource, UITableViewDelegate, UI
         _ tableView: UITableView,
         trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath
     ) -> UISwipeActionsConfiguration? {
-        guard cuts.indices.contains(indexPath.row) else { return nil }
+        guard indexPath.section == 1, cuts.indices.contains(indexPath.row) else { return nil }
         let deleteAction = UIContextualAction(style: .destructive, title: self.strings.delete) { [weak self] _, _, completion in
             self?.deleteCut(at: indexPath.row)
             completion(true)
@@ -995,10 +1096,15 @@ extension VideoCutViewController: UITableViewDataSource, UITableViewDelegate, UI
         return configuration
     }
 
+    public func tableView(_ tableView: UITableView, targetIndexPathForMoveFromRowAt sourceIndexPath: IndexPath, toProposedIndexPath proposedDestinationIndexPath: IndexPath) -> IndexPath {
+        guard proposedDestinationIndexPath.section != 1 else { return proposedDestinationIndexPath }
+        return IndexPath(row: proposedDestinationIndexPath.section == 0 ? 0 : max(0, cuts.count - 1), section: 1)
+    }
+
     // MARK: - Drag to reorder (long-press a cell, then drag)
 
     public func tableView(_ tableView: UITableView, canMoveRowAt indexPath: IndexPath) -> Bool {
-        true
+        indexPath.section == 1
     }
 
     public func tableView(
@@ -1008,7 +1114,7 @@ extension VideoCutViewController: UITableViewDataSource, UITableViewDelegate, UI
     ) {
         let source = sourceIndexPath.row
         let destination = destinationIndexPath.row
-        guard source != destination,
+        guard sourceIndexPath.section == 1, destinationIndexPath.section == 1, source != destination,
               cuts.indices.contains(source),
               cuts.indices.contains(destination) else { return }
 
@@ -1038,7 +1144,7 @@ extension VideoCutViewController: UITableViewDataSource, UITableViewDelegate, UI
         itemsForBeginning session: UIDragSession,
         at indexPath: IndexPath
     ) -> [UIDragItem] {
-        guard cuts.indices.contains(indexPath.row) else { return [] }
+        guard indexPath.section == 1, cuts.indices.contains(indexPath.row) else { return [] }
         let provider = NSItemProvider(object: self.strings.cutName(indexPath.row + 1) as NSString)
         let item = UIDragItem(itemProvider: provider)
         item.localObject = cuts[indexPath.row]

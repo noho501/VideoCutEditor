@@ -85,3 +85,73 @@ Flow:
 - Open Video Cut Editor
 - Done -> export MP4 -> play result with `AVPlayerViewController`
 - Clear Temporary Files
+
+## Intro and Outro
+
+Intro and Outro are independent optional title clips. Their list rows and timeline
+buttons stay outside highlight numbering and reordering. Editing uses a draft:
+Cancel discards it; Done applies it. Removing a title clip does not change any
+source cut timestamps.
+
+```swift
+var intro = VideoBookendConfiguration(template: .championship)
+intro.title.text = "Season highlights"
+intro.subtitle.text = "The final"
+intro.duration = 3
+intro.logoData = logoPNGData // Optional; transparent PNG is supported.
+
+var configuration = VideoCutEditorConfiguration(language: "en")
+configuration.introEnabled = true
+configuration.outroEnabled = true
+configuration.intro = intro
+configuration.outro = nil
+
+let editor = VideoCutViewController(
+    videoURL: videoURL, cuts: cuts, configuration: configuration
+)
+editor.onBookendsChanged = { intro, outro in
+    // Value snapshots, including imported media bytes.
+}
+// Also available as editor.introConfiguration and editor.outroConfiguration.
+```
+
+The existing exporter accepts the same configurations:
+
+```swift
+let exporter = VideoCutExporter() // Retain until completion.
+exporter.export(
+    sourceURL: videoURL,
+    cuts: cuts,
+    transitionSettings: .init(transition: .fade, duration: 0.5),
+    intro: intro,
+    outro: nil,
+    outputURL: outputURL,
+    progress: { progress in /* Update UI on MainActor. */ },
+    completion: { result in /* Handle success or failure. */ }
+)
+// exporter.cancel() cancels title rendering and the final export.
+```
+
+Six native templates share a deterministic `VideoBookendRenderer.frame(at:)`
+engine for preview and offline export. Text and image layers are cached per
+renderer. A session caches generated title videos by visual configuration, output
+size, frame rate, and color settings, and removes its temporary files on release.
+Imported images and audio are copied into the value configuration; they do not
+depend on a security-scoped URL remaining accessible.
+
+The composition sequence is Intro → cuts and their existing transitions → Outro.
+Title boundaries are hard cuts; each title's own entrance/exit animation controls
+its opening and closing. Source cuts are inserted directly into one composition
+and encoded once in the final export. Title audio is trimmed to available media
+and title duration, with separate volume and fade envelopes. SDR, P3, HLG, and PQ
+color metadata are carried into generated clips and the final composition;
+HDR title clips use HEVC Main 10. Actual encoder support depends on the device.
+
+New controls use the package's existing localization lookup. English and
+Vietnamese title-editor strings are supplied; other bundled languages currently
+use English fallback values for these new keys. No host permissions are needed
+for the system photo picker or Files import. Saving the final video keeps the
+existing Photos authorization flow.
+
+All existing initializers and export call sites remain source-compatible.
+The minimum deployment target remains iOS 15, with no added dependencies.

@@ -25,6 +25,9 @@ public final class VideoCutExporter {
         }
     }
 
+    #if canImport(UIKit)
+    let bookendSession = VideoBookendSession()
+    #endif
     private let merger = VideoMerger()
     private var exportTask: Task<Void, Never>?
 
@@ -61,6 +64,8 @@ public final class VideoCutExporter {
         sourceURL: URL,
         cuts: [VideoCut],
         transitionSettings: VideoTransitionSettings,
+        intro: VideoBookendConfiguration? = nil,
+        outro: VideoBookendConfiguration? = nil,
         outputURL: URL,
         progress: @escaping @Sendable (Float) -> Void,
         completion: @escaping @Sendable (Result<URL, Error>) -> Void
@@ -90,7 +95,7 @@ public final class VideoCutExporter {
 
                 // One composition straight from the source: every cut becomes a
                 // clip time range, so the video is encoded once instead of twice.
-                let clips = selectedCuts.map { cut in
+                var clips = selectedCuts.map { cut in
                     TransitionClip(
                         asset: asset,
                         timeRange: CMTimeRange(
@@ -100,6 +105,11 @@ public final class VideoCutExporter {
                     )
                 }
 
+                #if canImport(UIKit)
+                clips = try await bookendSession.addingBookends(to: clips, source: asset, intro: intro, outro: outro, progress: { progress($0 * 0.2) })
+                #else
+                guard intro == nil && outro == nil else { throw ExportError.unsupportedOutputType }
+                #endif
                 try Task.checkCancellation()
                 let url = try await merger.mergeClips(
                     clips,
@@ -110,7 +120,7 @@ public final class VideoCutExporter {
                         sourceDuration: duration,
                         cuts: selectedCuts
                     ),
-                    progress: progress
+                    progress: { progress((intro == nil && outro == nil) ? $0 : 0.2 + $0 * 0.8) }
                 )
 
                 try Task.checkCancellation()

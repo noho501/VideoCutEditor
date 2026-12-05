@@ -58,6 +58,9 @@ public final class VideoTimelineView: UIView {
     private let thumbnailProvider: TimelineThumbnailProvider?
     private let scrollView = TimelineScrollView()
     private let contentView = UIView()
+    private var introView: UIView?
+    private var outroView: UIView?
+    private let bookendWidth: CGFloat = 64
     private let thumbnailsView = UIView()
     private let overlayView: CutOverlayView
     private let editorConfiguration: VideoCutEditorConfiguration
@@ -93,6 +96,19 @@ public final class VideoTimelineView: UIView {
         thumbnailTasks.values.forEach { $0.cancel() }
     }
 
+    /// Keeps bookend controls adjacent to the video in the same scrolling coordinate space.
+    func setBookendViews(intro: UIView?, outro: UIView?) {
+        introView?.removeFromSuperview()
+        outroView?.removeFromSuperview()
+        introView = intro
+        outroView = outro
+        for view in [intro, outro].compactMap({ $0 }) {
+            view.translatesAutoresizingMaskIntoConstraints = true
+            scrollView.addSubview(view)
+        }
+        setNeedsLayout()
+    }
+
     public override func layoutSubviews() {
         super.layoutSubviews()
 
@@ -108,9 +124,9 @@ public final class VideoTimelineView: UIView {
         scrollView.frame = trackFrame
         scrollView.contentInset = UIEdgeInsets(
             top: 0,
-            left: timelineSpace.horizontalInset,
+            left: max(timelineSpace.horizontalInset, introView == nil ? 0 : bookendWidth),
             bottom: 0,
-            right: timelineSpace.horizontalInset
+            right: max(timelineSpace.horizontalInset, outroView == nil ? 0 : bookendWidth)
         )
         scrollView.scrollIndicatorInsets = scrollView.contentInset
 
@@ -118,6 +134,9 @@ public final class VideoTimelineView: UIView {
         thumbnailsView.frame = contentView.bounds
         overlayView.frame = contentView.bounds
         scrollView.contentSize = contentView.bounds.size
+        // Use the existing edge insets so video time zero stays at x = 0.
+        introView?.frame = CGRect(x: -bookendWidth, y: 0, width: bookendWidth, height: trackFrame.height)
+        outroView?.frame = CGRect(x: timelineSpace.contentWidth, y: 0, width: bookendWidth, height: trackFrame.height)
 
         playheadView.frame = CGRect(x: bounds.midX - 1, y: 24, width: 2, height: trackFrame.height + 4)
 
