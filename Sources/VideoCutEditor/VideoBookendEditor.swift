@@ -309,14 +309,24 @@ final class VideoBookendEditor: UIViewController, PHPickerViewControllerDelegate
     }
     private func choices<T: RawRepresentable & CaseIterable & Equatable>(_ title: String, value: T, action: @escaping (T) -> Void) -> UIView where T.RawValue == String {
         let b = button(title) {}
-        b.configuration?.subtitle = text(value.rawValue)
         b.showsMenuAsPrimaryAction = true
-        b.menu = UIMenu(children: T.allCases.map { item in
-            UIAction(title: text(item.rawValue), state: item == value ? .on : .off) { [weak self, weak b] _ in
-                action(item); b?.configuration?.subtitle = self?.text(item.rawValue); self?.updatePreview()
+        updateChoicesMenu(b, value: value, action: action)
+        return b
+    }
+
+    private func updateChoicesMenu<T: RawRepresentable & CaseIterable & Equatable>(
+        _ button: UIButton, value: T, action: @escaping (T) -> Void
+    ) where T.RawValue == String {
+        button.configuration?.subtitle = text(value.rawValue)
+        button.menu = UIMenu(children: T.allCases.map { item in
+            UIAction(title: text(item.rawValue), state: item == value ? .on : .off) { [weak self, weak button] _ in
+                guard let self, let button else { return }
+                action(item)
+                // Rebuild checkmarks from the new selection before the next presentation.
+                self.updateChoicesMenu(button, value: item, action: action)
+                self.updatePreview()
             }
         })
-        return b
     }
     private func swatch(_ title: String, color: VideoBookendColor, action: @escaping (VideoBookendColor) -> Void) -> UIView {
         var current = color
@@ -457,13 +467,28 @@ final class VideoBookendEditor: UIViewController, PHPickerViewControllerDelegate
         logoButton.layer.borderWidth = 0.5
         logoButton.layer.borderColor = editor.theme.textSecondary.withAlphaComponent(0.3).cgColor
         controls.addArrangedSubview(logoButton)
-        let textFields = UIStackView(arrangedSubviews: [
-            field("Title", value: draft.title.text) { [weak self] in self?.draft.title.text = $0 },
+        section("Logo Size", views: [
+            slider("Logo Size", value: draft.logoSize, range: 0.08...0.6) { [weak self] in self?.draft.logoSize = $0 },
+            button("Remove Logo", symbol: "trash") { [weak self] in self?.draft.logoData = nil; self?.buildControls(); self?.updatePreview() }
+        ], expanded: false, initiallyExpanded: draft.logoData != nil, symbol: "photo")
+        controls.addArrangedSubview(
+            field("Title", value: draft.title.text) { [weak self] in self?.draft.title.text = $0 }
+        )
+        textSettings("Title Settings", key: \.title)
+        controls.addArrangedSubview(
             field("Subtitle", value: draft.subtitle.text) { [weak self] in self?.draft.subtitle.text = $0 }
-        ])
-        textFields.axis = .vertical
-        textFields.spacing = 8
-        controls.addArrangedSubview(textFields)
+        )
+        textSettings("Subtitle Settings", key: \.subtitle)
+        section("Layout", views: [carousel(VideoBookendLayout.allCases.map { layout in
+            var c = draft; c.layout = layout
+            if c.logoData == nil { c.logoData = UIImage(systemName: "star.circle.fill")?.pngData() }
+            if c.title.text.isEmpty { c.title.text = text("Title") }
+            return visualChoice(layout.rawValue, config: c, selected: draft.layout == layout) { [weak self] in
+                self?.draft.layout = layout
+                self?.updateSummary("Layout", value: layout.rawValue)
+                self?.updatePreview()
+            }
+        })], expanded: false, summary: draft.layout.rawValue, symbol: "rectangle.3.group")
         let backgrounds = VideoBookendBackground.allCases.map { type -> UIView in
             var c = draft; c.background = type
             c.title.isVisible = false; c.subtitle.isVisible = false; c.logoData = nil
@@ -514,18 +539,6 @@ final class VideoBookendEditor: UIViewController, PHPickerViewControllerDelegate
                  swatch("Secondary", color: draft.secondaryColor ?? VideoBookendColor(draft.template.palette.1)) { [weak self] in self?.draft.secondaryColor = $0 }]),
             button("Reset Colors", symbol: "arrow.counterclockwise") { [weak self] in self?.draft.primaryColor = nil; self?.draft.secondaryColor = nil; self?.buildControls(); self?.updatePreview() }
         ], expanded: false, symbol: "paintpalette")
-        section("Layout", views: [carousel(VideoBookendLayout.allCases.map { layout in
-            var c = draft; c.layout = layout
-            if c.logoData == nil { c.logoData = UIImage(systemName: "star.circle.fill")?.pngData() }
-            if c.title.text.isEmpty { c.title.text = text("Title") }
-            return visualChoice(layout.rawValue, config: c, selected: draft.layout == layout) { [weak self] in self?.draft.layout = layout; self?.buildControls(); self?.updatePreview() }
-        })], expanded: false, summary: draft.layout.rawValue, symbol: "rectangle.3.group")
-        section("Logo Size", views: [
-            slider("Logo Size", value: draft.logoSize, range: 0.08...0.6) { [weak self] in self?.draft.logoSize = $0 },
-            button("Remove Logo", symbol: "trash") { [weak self] in self?.draft.logoData = nil; self?.buildControls(); self?.updatePreview() }
-        ], expanded: false, symbol: "photo")
-        textSettings("Title Settings", key: \.title)
-        textSettings("Subtitle Settings", key: \.subtitle)
         section("Entrance", views: [
             effectCarousel(entrance: true),
             slider("Animation Duration", value: draft.animationDuration, range: 0.1...2) { [weak self] in self?.draft.animationDuration = $0 }
@@ -620,11 +633,13 @@ final class VideoBookendEditor: UIViewController, PHPickerViewControllerDelegate
         let value = draft[keyPath: key]
         section(title, views: [
             toggle("Visible", value: value.isVisible) { [weak self] in self?.draft[keyPath: key].isVisible = $0 },
-            choices("Font Family", value: value.font) { [weak self] in self?.draft[keyPath: key].font = $0; self?.updateSummary(title, value: $0.rawValue) },
+            row([
+                choices("Font Family", value: value.font) { [weak self] in self?.draft[keyPath: key].font = $0; self?.updateSummary(title, value: $0.rawValue) },
+                swatch("Text Color", color: value.color) { [weak self] in self?.draft[keyPath: key].color = $0 },
+                choices("Alignment", value: value.alignment) { [weak self] in self?.draft[keyPath: key].alignment = $0 }
+            ]),
             slider("Font Size", value: value.fontSize, range: 20...160) { [weak self] in self?.draft[keyPath: key].fontSize = $0 },
             slider("Font Weight", value: value.weight, range: -0.8...1) { [weak self] in self?.draft[keyPath: key].weight = $0 },
-            swatch("Text Color", color: value.color) { [weak self] in self?.draft[keyPath: key].color = $0 },
-            choices("Alignment", value: value.alignment) { [weak self] in self?.draft[keyPath: key].alignment = $0 },
             toggle("Shadow", value: value.shadow) { [weak self] in self?.draft[keyPath: key].shadow = $0 }
         ], expanded: false, summary: value.font.rawValue, symbol: "textformat")
     }
