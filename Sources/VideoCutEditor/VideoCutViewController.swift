@@ -844,6 +844,7 @@ public final class VideoCutViewController: UIViewController {
         }
 
         interactionState = .exporting
+        timelineView?.setWaveformAnalysisPaused(true)
         player.pause()
         progressContainer.isHidden = false
         cutsTableView.isHidden = true
@@ -862,6 +863,7 @@ public final class VideoCutViewController: UIViewController {
                 Task { @MainActor in
                     guard let self else { return }
                     self.interactionState = .idle
+                    self.timelineView?.setWaveformAnalysisPaused(false)
                     self.progressContainer.isHidden = true
                     self.cutsTableView.isHidden = false
                     self.navigationItem.rightBarButtonItem?.isEnabled = true
@@ -895,6 +897,7 @@ public final class VideoCutViewController: UIViewController {
         }
         exporter.cancel()
         interactionState = .idle
+        timelineView?.setWaveformAnalysisPaused(false)
         progressContainer.isHidden = true
         cutsTableView.isHidden = false
         navigationItem.rightBarButtonItem?.isEnabled = true
