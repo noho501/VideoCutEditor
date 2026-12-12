@@ -7,6 +7,29 @@ import AVKit
 @preconcurrency import Photos
 
 @MainActor
+private extension UIViewController {
+    func prepareVideoAudio(strings: VideoCutEditorStrings) -> Bool {
+        do {
+            // Activate only when playback is requested, so opening the editor
+            // does not interrupt other audio. Playback must work in Silent mode.
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(.playback, mode: .moviePlayback)
+            try session.setActive(true)
+            return true
+        } catch {
+            let alert = UIAlertController(
+                title: strings.previewError,
+                message: strings.errorMessage(error),
+                preferredStyle: .alert
+            )
+            alert.addAction(UIAlertAction(title: strings.ok, style: .default))
+            present(alert, animated: true)
+            return false
+        }
+    }
+}
+
+@MainActor
 public final class VideoCutViewController: UIViewController {
     public private(set) var introConfiguration: VideoBookendConfiguration?
     public private(set) var outroConfiguration: VideoBookendConfiguration?
@@ -717,6 +740,7 @@ public final class VideoCutViewController: UIViewController {
             player.pause()
             interactionState = .idle
         } else {
+            guard prepareVideoAudio(strings: strings) else { return }
             player.play()
             interactionState = .playing
         }
@@ -1330,6 +1354,7 @@ private final class CutPreviewViewController: UIViewController {
                 self.present(alert, animated: true)
             }
         }
+        guard prepareVideoAudio(strings: strings) else { return }
         player?.play()
     }
 
@@ -1820,6 +1845,7 @@ private final class CutDetailViewController: UIViewController {
             player.pause()
             interactionState = .idle
         } else {
+            guard prepareVideoAudio(strings: strings) else { return }
             player.play()
             interactionState = .playing
         }
@@ -1843,6 +1869,10 @@ private final class CutDetailViewController: UIViewController {
             Task { @MainActor in
                 guard let self, finished, generation == self.scrubSeekGeneration,
                       self.view.window != nil else { return }
+                guard self.prepareVideoAudio(strings: self.strings) else {
+                    self.updatePlayButton()
+                    return
+                }
                 self.interactionState = .previewingSegment
                 self.timelineView?.setCurrentTime(self.cut.startTime)
                 self.player.play()

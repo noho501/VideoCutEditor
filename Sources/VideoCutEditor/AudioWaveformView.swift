@@ -67,7 +67,7 @@ public final class AudioWaveformView: UIView {
         guard chunkWidth > 0 else { return }
 
         let chunkCount = max(1, Int(ceil(duration / chunkDuration)))
-        for index in 0..<chunkCount {
+        for index in 0..<chunkCount where chunks[index] == nil {
             let x = CGFloat(index) * chunkWidth
             let width = min(chunkWidth, max(0, contentWidth - x))
             guard width > 0 else { continue }
@@ -99,23 +99,36 @@ public final class AudioWaveformView: UIView {
                 // and including every overlapping bin when zoomed out.
                 let binIndex = min(chunk.bins.count - 1, Int(floor((x - startX) * binsPerPoint)))
                 let endBinIndex = min(chunk.bins.count, Int(ceil((nextX - startX) * binsPerPoint)))
-                let sampleCount = max(1, endBinIndex - binIndex)
-                var rmsDb: Float = -120
-                var peakDb: Float = -120
-                for offset in 0..<sampleCount {
-                    rmsDb = max(rmsDb, chunk.bins[binIndex + offset].rmsDb)
-                    peakDb = max(peakDb, chunk.bins[binIndex + offset].peakDb)
+                let intervalStart = (x - startX) * binsPerPoint
+                let intervalEnd = (nextX - startX) * binsPerPoint
+                var weightedPower: CGFloat = 0
+                var totalWeight: CGFloat = 0
+                var peakAmplitude: CGFloat = 0
+                for index in binIndex..<endBinIndex {
+                    // Average energy, weighted by the portion of each bin in this column.
+                    // Taking the loudest RMS would hide quiet intervals when zooming out.
+                    let weight = max(0, min(intervalEnd, CGFloat(index + 1)) - max(intervalStart, CGFloat(index)))
+                    let amplitude = linearAmplitude(chunk.bins[index].rmsDb)
+                    weightedPower += amplitude * amplitude * weight
+                    totalWeight += weight
+                    peakAmplitude = max(peakAmplitude, linearAmplitude(chunk.bins[index].peakDb))
                 }
 
-                let rmsHeight = normalizedDb(rmsDb) * usableHeight
-                let peakHeight = normalizedDb(peakDb) * usableHeight
+                let rmsHeight = sqrt(weightedPower / max(totalWeight, .leastNonzeroMagnitude)) * usableHeight
+                let peakHeight = max(peakAmplitude * usableHeight, rmsHeight)
                 let centerTime = (TimeInterval((x - startX) / max(chunkWidth, 1)) * chunk.duration) + chunk.startTime
                 let isClimax = climaxes.contains { centerTime >= $0.startTime && centerTime <= $0.endTime }
 
-                context.setStrokeColor((isClimax ? climaxColor : waveformColor).cgColor)
+                let color = isClimax ? climaxColor : waveformColor
                 context.setLineWidth(1)
-                context.move(to: CGPoint(x: x + 0.5, y: centerY - rmsHeight))
+                // A faint peak envelope preserves transients; the solid body shows RMS.
+                context.setStrokeColor(color.withAlphaComponent(0.25).cgColor)
+                context.move(to: CGPoint(x: x + 0.5, y: centerY - peakHeight))
                 context.addLine(to: CGPoint(x: x + 0.5, y: centerY + peakHeight))
+                context.strokePath()
+                context.setStrokeColor(color.cgColor)
+                context.move(to: CGPoint(x: x + 0.5, y: centerY - rmsHeight))
+                context.addLine(to: CGPoint(x: x + 0.5, y: centerY + rmsHeight))
                 context.strokePath()
 
                 x = nextX
@@ -132,9 +145,10 @@ public final class AudioWaveformView: UIView {
         }
     }
 
-    private func normalizedDb(_ db: Float) -> CGFloat {
-        let clamped = CGFloat(min(max(db, -60), 0))
-        return (clamped + 60) / 60
+    private func linearAmplitude(_ db: Float) -> CGFloat {
+        guard db.isFinite, db > -60 else { return 0 }
+        // One fixed full-scale reference for every chunk; no per-chunk normalization.
+        return CGFloat(pow(10.0, Double(min(db, 0)) / 20.0))
     }
 
     @objc private func handleTap(_ recognizer: UITapGestureRecognizer) {
