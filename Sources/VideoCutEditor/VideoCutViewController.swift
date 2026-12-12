@@ -882,6 +882,10 @@ public final class VideoCutViewController: UIViewController {
     @objc private func doneTapped() {
         guard previewRequestID == nil else { return }
         normalizeCuts()
+        guard !cuts.isEmpty else {
+            presentAlert(title: self.strings.nothingToPreview, message: self.strings.addValidCut)
+            return
+        }
         let outputURL: URL
         do {
             outputURL = try VideoCutFileManager.makeOutputURL()
