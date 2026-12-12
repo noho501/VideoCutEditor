@@ -84,17 +84,22 @@ public final class AudioWaveformView: UIView {
             context.saveGState()
             context.clip(to: CGRect(x: startX, y: 1, width: chunkWidth, height: bounds.height - 2))
 
-            let binsPerPixel = max(1, Int(ceil(CGFloat(chunk.bins.count) / max(chunkWidth, 1))))
+            guard !chunk.bins.isEmpty else {
+                context.restoreGState()
+                continue
+            }
+            let binsPerPoint = CGFloat(chunk.bins.count) / chunkWidth
             let centerY = bounds.midY
             let usableHeight = bounds.height * 0.44
 
-            var binIndex = 0
             var x = startX
             while x < startX + chunkWidth {
                 let nextX = min(x + 1, startX + chunkWidth)
-                guard binIndex < chunk.bins.count else { break }
-
-                let sampleCount = min(binsPerPixel, chunk.bins.count - binIndex)
+                // Map each column to its time interval, repeating bins when zoomed in
+                // and including every overlapping bin when zoomed out.
+                let binIndex = min(chunk.bins.count - 1, Int(floor((x - startX) * binsPerPoint)))
+                let endBinIndex = min(chunk.bins.count, Int(ceil((nextX - startX) * binsPerPoint)))
+                let sampleCount = max(1, endBinIndex - binIndex)
                 var rmsDb: Float = -120
                 var peakDb: Float = -120
                 for offset in 0..<sampleCount {
@@ -113,7 +118,6 @@ public final class AudioWaveformView: UIView {
                 context.addLine(to: CGPoint(x: x + 0.5, y: centerY + peakHeight))
                 context.strokePath()
 
-                binIndex += sampleCount
                 x = nextX
             }
             context.restoreGState()
