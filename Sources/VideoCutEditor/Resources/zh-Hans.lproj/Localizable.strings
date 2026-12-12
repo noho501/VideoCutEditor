@@ -19,6 +19,8 @@
 "saveError" = "保存出错";
 "ok" = "好";
 "delete" = "删除";
+"clone" = "复制";
+"copyName" = "副本%@";
 "close" = "关闭";
 "unableToPreview" = "无法播放此预览。";
 "save" = "保存";

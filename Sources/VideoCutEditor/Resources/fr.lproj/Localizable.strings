@@ -19,6 +19,8 @@
 "saveError" = "Erreur d’enregistrement";
 "ok" = "OK";
 "delete" = "Supprimer";
+"clone" = "Dupliquer";
+"copyName" = "Copie %@";
 "close" = "Fermer";
 "unableToPreview" = "Impossible de lire cet aperçu.";
 "save" = "Enregistrer";

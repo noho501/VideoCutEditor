@@ -19,6 +19,8 @@
 "saveError" = "Errore di salvataggio";
 "ok" = "OK";
 "delete" = "Elimina";
+"clone" = "Duplica";
+"copyName" = "Copia %@";
 "close" = "Chiudi";
 "unableToPreview" = "Impossibile riprodurre questa anteprima.";
 "save" = "Salva";

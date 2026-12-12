@@ -19,6 +19,8 @@
 "saveError" = "Lỗi lưu";
 "ok" = "OK";
 "delete" = "Xóa";
+"clone" = "Nhân bản";
+"copyName" = "Bản sao %@";
 "close" = "Đóng";
 "unableToPreview" = "Không thể phát bản xem trước này.";
 "save" = "Lưu";

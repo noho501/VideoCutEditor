@@ -24,6 +24,8 @@ public struct VideoCutEditorStrings {
     public var saveError = "Save Error"
     public var ok = "OK"
     public var delete = "Delete"
+    public var clone = "Clone"
+    public var copyName: (Int) -> String = { "Copy \($0)" }
     public var close = "Close"
     public var unableToPreview = "Unable to play this preview."
     public var save = "Save"

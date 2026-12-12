@@ -19,6 +19,8 @@
 "saveError" = "Błąd zachowywania";
 "ok" = "OK";
 "delete" = "Usuń";
+"clone" = "Powiel";
+"copyName" = "Kopia %@";
 "close" = "Zamknij";
 "unableToPreview" = "Nie można odtworzyć tego podglądu.";
 "save" = "Zachowaj";
