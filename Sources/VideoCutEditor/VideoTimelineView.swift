@@ -56,12 +56,14 @@ public final class VideoTimelineView: UIView {
 
     private let duration: TimeInterval
     private let thumbnailProvider: TimelineThumbnailProvider?
+    private let waveformProvider: TimelineAudioWaveformProvider?
     private let scrollView = TimelineScrollView()
     private let contentView = UIView()
     private var introView: UIView?
     private var outroView: UIView?
     private let bookendWidth: CGFloat = 64
     private let thumbnailsView = UIView()
+    private let waveformView: AudioWaveformView
     private let overlayView: CutOverlayView
     private let editorConfiguration: VideoCutEditorConfiguration
     private var theme: VideoCutEditorTheme { editorConfiguration.theme }
@@ -85,15 +87,42 @@ public final class VideoTimelineView: UIView {
         overlayView = CutOverlayView(configuration: configuration)
         duration = max(CMTimeGetSeconds(asset.duration), 0.1)
         thumbnailProvider = (asset as? AVURLAsset).map { TimelineThumbnailProvider(assetURL: $0.url) }
+        waveformView = AudioWaveformView(duration: duration, pointsPerSecond: 24, theme: configuration.theme)
+        if let urlAsset = asset as? AVURLAsset {
+            waveformProvider = TimelineAudioWaveformProvider(assetURL: urlAsset.url, duration: duration)
+        } else {
+            waveformProvider = nil
+        }
         super.init(frame: .zero)
         setupUI()
         configureOverlay()
+        if let waveformProvider {
+            let waveformView = waveformView
+            Task { [weak waveformProvider, weak waveformView] in
+                await waveformProvider?.setCallbacks(
+                    onChunkReady: { [weak waveformView] chunk in
+                        Task { @MainActor [weak waveformView] in
+                            waveformView?.setChunk(chunk)
+                        }
+                    },
+                    onClimaxesChanged: { [weak waveformView] climaxes in
+                        Task { @MainActor [weak waveformView] in
+                            waveformView?.setClimaxes(climaxes)
+                        }
+                    }
+                )
+            }
+        }
     }
 
     required init?(coder: NSCoder) { nil }
 
     deinit {
         thumbnailTasks.values.forEach { $0.cancel() }
+        let waveformProvider = waveformProvider
+        Task { [weak waveformProvider] in
+            await waveformProvider?.cancelPendingRequests()
+        }
     }
 
     /// Keeps bookend controls adjacent to the video in the same scrolling coordinate space.
@@ -131,7 +160,9 @@ public final class VideoTimelineView: UIView {
         scrollView.scrollIndicatorInsets = scrollView.contentInset
 
         contentView.frame = CGRect(x: 0, y: 0, width: timelineSpace.contentWidth, height: trackFrame.height)
-        thumbnailsView.frame = contentView.bounds
+        thumbnailsView.frame = CGRect(x: 0, y: 0, width: contentView.bounds.width, height: 36)
+        waveformView.frame = CGRect(x: 0, y: 36, width: contentView.bounds.width, height: max(0, contentView.bounds.height - 36))
+        waveformView.update(duration: duration, pointsPerSecond: pointsPerSecond)
         overlayView.frame = contentView.bounds
         scrollView.contentSize = contentView.bounds.size
         // Use the existing edge insets so video time zero stays at x = 0.
@@ -145,6 +176,7 @@ public final class VideoTimelineView: UIView {
             setCurrentTime(currentTime, animated: false)
         }
         updateVisibleThumbnails()
+        updateVisibleWaveform()
     }
 
     public func setCurrentTime(_ time: TimeInterval, animated: Bool = false) {
@@ -161,6 +193,12 @@ public final class VideoTimelineView: UIView {
             isApplyingProgrammaticOffset = false
         }
         updateVisibleThumbnails()
+        updateVisibleWaveform()
+        updateVisibleWaveform()
+    }
+
+    public func setWaveformAnalysisPaused(_ paused: Bool) {
+        Task { await waveformProvider?.setBackgroundAnalysisPaused(paused) }
     }
 
     public func updatePlayhead(currentTime: TimeInterval) {
@@ -208,7 +246,11 @@ public final class VideoTimelineView: UIView {
         thumbnailViews.values.forEach { $0.removeFromSuperview() }
         thumbnailViews.removeAll()
         visibleThumbnailRange = nil
-        Task { await thumbnailProvider?.cancelPendingRequests() }
+        waveformView.clear()
+        Task {
+            await waveformProvider?.cancelPendingRequests()
+            await thumbnailProvider?.cancelPendingRequests()
+        }
         setNeedsLayout()
     }
 
@@ -238,7 +280,12 @@ public final class VideoTimelineView: UIView {
 
         scrollView.addSubview(contentView)
         contentView.addSubview(thumbnailsView)
+        contentView.addSubview(waveformView)
         contentView.addSubview(overlayView)
+        waveformView.onSeekRequested = { [weak self] time in
+            self?.onSeekRequested?(time)
+            self?.setCurrentTime(time, animated: false)
+        }
 
         playheadView.backgroundColor = theme.primary
         playheadView.layer.shadowColor = UIColor.black.cgColor
@@ -339,6 +386,7 @@ public final class VideoTimelineView: UIView {
         setNeedsLayout()
         layoutIfNeeded()
         setCurrentTime(preservedTime, animated: false)
+        updateVisibleWaveform()
         onZoomChanged?(pointsPerSecond)
     }
 
@@ -357,6 +405,18 @@ public final class VideoTimelineView: UIView {
         timeBubble.text = text
         timeBubble.accessibilityLabel = editorConfiguration.strings.currentTime
         timeBubble.accessibilityValue = timeBubble.text
+    }
+
+    private func updateVisibleWaveform() {
+        guard waveformProvider != nil, scrollView.bounds.width > 0 else { return }
+        let visibleMinX = max(0, scrollView.contentOffset.x)
+        let visibleMaxX = min(timelineSpace.contentWidth,
+                              scrollView.contentOffset.x + scrollView.bounds.width)
+        let start = timelineSpace.time(forXPosition: visibleMinX)
+        let end = timelineSpace.time(forXPosition: visibleMaxX)
+        Task { [weak waveformProvider] in
+            await waveformProvider?.requestVisibleRange(start: start, end: end)
+        }
     }
 
     private func updateVisibleThumbnails() {
@@ -441,6 +501,7 @@ extension VideoTimelineView: UIScrollViewDelegate {
 
     public func scrollViewDidScroll(_ scrollView: UIScrollView) {
         updateVisibleThumbnails()
+        updateVisibleWaveform()
         guard !isApplyingProgrammaticOffset, interaction == .userScrubbing else { return }
 
         currentTime = timelineSpace.time(forContentOffset: scrollView.contentOffset.x)

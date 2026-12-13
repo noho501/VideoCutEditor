@@ -19,6 +19,8 @@
 "saveError" = "خطأ في الحفظ";
 "ok" = "موافق";
 "delete" = "حذف";
+"clone" = "تكرار";
+"copyName" = "نسخة %@";
 "close" = "إغلاق";
 "unableToPreview" = "يتعذر تشغيل هذه المعاينة.";
 "save" = "حفظ";

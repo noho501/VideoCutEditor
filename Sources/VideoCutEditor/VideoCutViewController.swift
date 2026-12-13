@@ -7,6 +7,29 @@ import AVKit
 @preconcurrency import Photos
 
 @MainActor
+private extension UIViewController {
+    func prepareVideoAudio(strings: VideoCutEditorStrings) -> Bool {
+        do {
+            // Activate only when playback is requested, so opening the editor
+            // does not interrupt other audio. Playback must work in Silent mode.
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(.playback, mode: .moviePlayback)
+            try session.setActive(true)
+            return true
+        } catch {
+            let alert = UIAlertController(
+                title: strings.previewError,
+                message: strings.errorMessage(error),
+                preferredStyle: .alert
+            )
+            alert.addAction(UIAlertAction(title: strings.ok, style: .default))
+            present(alert, animated: true)
+            return false
+        }
+    }
+}
+
+@MainActor
 public final class VideoCutViewController: UIViewController {
     public private(set) var introConfiguration: VideoBookendConfiguration?
     public private(set) var outroConfiguration: VideoBookendConfiguration?
@@ -23,6 +46,20 @@ public final class VideoCutViewController: UIViewController {
     private let videoURL: URL
     private let asset: AVURLAsset
     private var cuts: [VideoCut]
+    // Session-stable source labels survive reordering, trimming and source deletion.
+    private struct CutLabel {
+        let source: Int
+        let copy: Int
+    }
+    private var cutLabels: [CutLabel]
+    private var nextSourceNumber: Int
+    private var copyCounts: [Int: Int] = [:]
+
+    private func cutName(at index: Int) -> String {
+        let label = cutLabels[index]
+        let name = strings.cutName(label.source)
+        return label.copy == 0 ? name : "\(name) · \(strings.copyName(label.copy))"
+    }
 
     private enum InteractionState {
         case idle
@@ -77,6 +114,8 @@ public final class VideoCutViewController: UIViewController {
         self.videoURL = videoURL
         self.asset = AVURLAsset(url: videoURL)
         self.cuts = cuts
+        self.cutLabels = cuts.indices.map { CutLabel(source: $0 + 1, copy: 0) }
+        self.nextSourceNumber = cuts.count + 1
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -593,13 +632,22 @@ public final class VideoCutViewController: UIViewController {
         let duration = CMTimeGetSeconds(asset.duration)
         guard duration.isFinite, duration >= VideoCut.minimumEditingDuration else {
             cuts = []
+            cutLabels = []
             return
         }
-        cuts = VideoCutValidator.clampedCuts(cuts, duration: duration).map { cut in
-            guard cut.endTime - cut.startTime < VideoCut.minimumEditingDuration else { return cut }
-            let start = min(cut.startTime, duration - VideoCut.minimumEditingDuration)
-            return VideoCut(startTime: start, endTime: start + VideoCut.minimumEditingDuration)
+        var validCuts: [VideoCut] = []
+        var validLabels: [CutLabel] = []
+        for (cut, label) in zip(cuts, cutLabels) {
+            guard var clamped = VideoCutValidator.clampedCuts([cut], duration: duration).first else { continue }
+            if clamped.endTime - clamped.startTime < VideoCut.minimumEditingDuration {
+                clamped.startTime = min(clamped.startTime, duration - VideoCut.minimumEditingDuration)
+                clamped.endTime = clamped.startTime + VideoCut.minimumEditingDuration
+            }
+            validCuts.append(clamped)
+            validLabels.append(label)
         }
+        cuts = validCuts
+        cutLabels = validLabels
     }
 
     private func refreshData() {
@@ -612,11 +660,32 @@ public final class VideoCutViewController: UIViewController {
         }
     }
 
+    private func cloneCut(at index: Int) {
+        guard interactionState != .exporting, previewRequestID == nil,
+              cuts.indices.contains(index) else { return }
+        player.pause()
+        interactionState = .idle
+        let source = cutLabels[index].source
+        let copy = (copyCounts[source] ?? 0) + 1
+        copyCounts[source] = copy
+        let insertionIndex = index + 1
+        cuts.insert(cuts[index], at: insertionIndex)
+        cutLabels.insert(CutLabel(source: source, copy: copy), at: insertionIndex)
+        previewCache = nil
+        refreshData()
+        timelineView?.selectedCutIndex = insertionIndex
+        timelineView?.scrollToCut(index: insertionIndex, animated: false)
+        finishScrubSeek(at: cuts[insertionIndex].startTime)
+        synchronizeSelectedCell(insertionIndex, scroll: true)
+        updatePlayButton()
+    }
+
     private func deleteCut(at index: Int) {
         guard cuts.indices.contains(index) else { return }
         let previousSelection = timelineView?.selectedCutIndex
 
         cuts.remove(at: index)
+        cutLabels.remove(at: index)
         timelineView?.cuts = cuts
 
         // Keep the timeline selection pointing at the same cut after removal.
@@ -671,6 +740,7 @@ public final class VideoCutViewController: UIViewController {
             player.pause()
             interactionState = .idle
         } else {
+            guard prepareVideoAudio(strings: strings) else { return }
             player.play()
             interactionState = .playing
         }
@@ -701,6 +771,8 @@ public final class VideoCutViewController: UIViewController {
         player.pause()
         interactionState = .idle
         cuts.append(VideoCut(startTime: start, endTime: end))
+        cutLabels.append(CutLabel(source: nextSourceNumber, copy: 0))
+        nextSourceNumber += 1
         refreshData()
         let index = cuts.count - 1
         timelineView?.selectedCutIndex = index
@@ -834,6 +906,10 @@ public final class VideoCutViewController: UIViewController {
     @objc private func doneTapped() {
         guard previewRequestID == nil else { return }
         normalizeCuts()
+        guard !cuts.isEmpty else {
+            presentAlert(title: self.strings.nothingToPreview, message: self.strings.addValidCut)
+            return
+        }
         let outputURL: URL
         do {
             outputURL = try VideoCutFileManager.makeOutputURL()
@@ -844,6 +920,7 @@ public final class VideoCutViewController: UIViewController {
         }
 
         interactionState = .exporting
+        timelineView?.setWaveformAnalysisPaused(true)
         player.pause()
         progressContainer.isHidden = false
         cutsTableView.isHidden = true
@@ -862,6 +939,7 @@ public final class VideoCutViewController: UIViewController {
                 Task { @MainActor in
                     guard let self else { return }
                     self.interactionState = .idle
+                    self.timelineView?.setWaveformAnalysisPaused(false)
                     self.progressContainer.isHidden = true
                     self.cutsTableView.isHidden = false
                     self.navigationItem.rightBarButtonItem?.isEnabled = true
@@ -895,6 +973,7 @@ public final class VideoCutViewController: UIViewController {
         }
         exporter.cancel()
         interactionState = .idle
+        timelineView?.setWaveformAnalysisPaused(false)
         progressContainer.isHidden = true
         cutsTableView.isHidden = false
         navigationItem.rightBarButtonItem?.isEnabled = true
@@ -1038,13 +1117,13 @@ extension VideoCutViewController: UITableViewDataSource, UITableViewDelegate, UI
         let cut = cuts[indexPath.row]
 
         var configuration = cell.defaultContentConfiguration()
-        configuration.text = "\(indexPath.row + 1).  \(VideoCutFormatting.shortTime(cut.startTime)) - \(VideoCutFormatting.shortTime(cut.endTime))"
-        configuration.secondaryText = self.strings.duration(max(0, cut.endTime - cut.startTime))
+        configuration.text = cutName(at: indexPath.row)
+        configuration.secondaryText = "\(VideoCutFormatting.shortTime(cut.startTime)) - \(VideoCutFormatting.shortTime(cut.endTime)) · \(strings.duration(max(0, cut.endTime - cut.startTime)))"
         configuration.secondaryTextProperties.color = theme.textSecondary
         configuration.textProperties.color = theme.textPrimary
         configuration.textProperties.font = .preferredFont(forTextStyle: .headline)
         configuration.secondaryTextProperties.color = theme.textSecondary
-        configuration.image = UIImage(systemName: "film")
+        configuration.image = UIImage(systemName: cutLabels[indexPath.row].copy == 0 ? "film" : "doc.on.doc")
         configuration.imageProperties.tintColor = theme.primary
         configuration.imageProperties.maximumSize = CGSize(width: 58, height: 58)
         cell.contentConfiguration = configuration
@@ -1077,6 +1156,24 @@ extension VideoCutViewController: UITableViewDataSource, UITableViewDelegate, UI
     public func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         if indexPath.section != 1 { editBookend(isIntro: indexPath.section == 0); return }
         selectedHigligh(for: indexPath.row)
+    }
+
+    public func tableView(
+        _ tableView: UITableView,
+        leadingSwipeActionsConfigurationForRowAt indexPath: IndexPath
+    ) -> UISwipeActionsConfiguration? {
+        guard indexPath.section == 1, cuts.indices.contains(indexPath.row),
+              interactionState != .exporting, previewRequestID == nil else { return nil }
+        let action = UIContextualAction(style: .normal, title: strings.clone) { [weak self] _, _, completion in
+            guard let self else { completion(false); return }
+            self.cloneCut(at: indexPath.row)
+            completion(true)
+        }
+        action.image = UIImage(systemName: "doc.on.doc")
+        action.backgroundColor = theme.primary
+        let configuration = UISwipeActionsConfiguration(actions: [action])
+        configuration.performsFirstActionWithFullSwipe = false
+        return configuration
     }
 
     // Swipe left (trailing edge) to delete a cut.
@@ -1121,6 +1218,8 @@ extension VideoCutViewController: UITableViewDataSource, UITableViewDelegate, UI
         let previousSelection = timelineView?.selectedCutIndex
         let moved = cuts.remove(at: source)
         cuts.insert(moved, at: destination)
+        let movedLabel = cutLabels.remove(at: source)
+        cutLabels.insert(movedLabel, at: destination)
         timelineView?.cuts = cuts
 
         // Keep the selection on the same cut after it (or its neighbours) moved.
@@ -1145,7 +1244,7 @@ extension VideoCutViewController: UITableViewDataSource, UITableViewDelegate, UI
         at indexPath: IndexPath
     ) -> [UIDragItem] {
         guard indexPath.section == 1, cuts.indices.contains(indexPath.row) else { return [] }
-        let provider = NSItemProvider(object: self.strings.cutName(indexPath.row + 1) as NSString)
+        let provider = NSItemProvider(object: cutName(at: indexPath.row) as NSString)
         let item = UIDragItem(itemProvider: provider)
         item.localObject = cuts[indexPath.row]
         return [item]
@@ -1255,6 +1354,7 @@ private final class CutPreviewViewController: UIViewController {
                 self.present(alert, animated: true)
             }
         }
+        guard prepareVideoAudio(strings: strings) else { return }
         player?.play()
     }
 
@@ -1745,6 +1845,7 @@ private final class CutDetailViewController: UIViewController {
             player.pause()
             interactionState = .idle
         } else {
+            guard prepareVideoAudio(strings: strings) else { return }
             player.play()
             interactionState = .playing
         }
@@ -1768,6 +1869,10 @@ private final class CutDetailViewController: UIViewController {
             Task { @MainActor in
                 guard let self, finished, generation == self.scrubSeekGeneration,
                       self.view.window != nil else { return }
+                guard self.prepareVideoAudio(strings: self.strings) else {
+                    self.updatePlayButton()
+                    return
+                }
                 self.interactionState = .previewingSegment
                 self.timelineView?.setCurrentTime(self.cut.startTime)
                 self.player.play()

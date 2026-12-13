@@ -19,6 +19,8 @@
 "saveError" = "保存エラー";
 "ok" = "OK";
 "delete" = "削除";
+"clone" = "複製";
+"copyName" = "コピー%@";
 "close" = "閉じる";
 "unableToPreview" = "このプレビューを再生できません。";
 "save" = "保存";

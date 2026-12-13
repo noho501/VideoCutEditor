@@ -42,6 +42,8 @@ extension VideoCutEditorStrings {
         saveError = text("saveError")
         ok = text("ok")
         delete = text("delete")
+        clone = text("clone")
+        copyName = { String(format: text("copyName"), locale: locale, number(Double($0), 0)) }
         close = text("close")
         unableToPreview = text("unableToPreview")
         save = text("save")

@@ -19,6 +19,8 @@
 "saveError" = "Fehler beim Sichern";
 "ok" = "OK";
 "delete" = "Löschen";
+"clone" = "Duplizieren";
+"copyName" = "Kopie %@";
 "close" = "Schließen";
 "unableToPreview" = "Diese Vorschau kann nicht wiedergegeben werden.";
 "save" = "Sichern";

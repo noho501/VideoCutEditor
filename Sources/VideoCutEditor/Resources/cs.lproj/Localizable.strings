@@ -19,6 +19,8 @@
 "saveError" = "Chyba ukládání";
 "ok" = "OK";
 "delete" = "Smazat";
+"clone" = "Duplikovat";
+"copyName" = "Kopie %@";
 "close" = "Zavřít";
 "unableToPreview" = "Tento náhled nelze přehrát.";
 "save" = "Uložit";

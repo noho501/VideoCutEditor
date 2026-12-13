@@ -19,6 +19,8 @@
 "saveError" = "저장 오류";
 "ok" = "확인";
 "delete" = "삭제";
+"clone" = "복제";
+"copyName" = "복사본 %@";
 "close" = "닫기";
 "unableToPreview" = "이 미리보기를 재생할 수 없습니다.";
 "save" = "저장";

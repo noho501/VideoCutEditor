@@ -19,6 +19,8 @@
 "saveError" = "Kesalahan Penyimpanan";
 "ok" = "OKE";
 "delete" = "Hapus";
+"clone" = "Duplikasikan";
+"copyName" = "Salinan %@";
 "close" = "Tutup";
 "unableToPreview" = "Tidak dapat memutar pratinjau ini.";
 "save" = "Simpan";

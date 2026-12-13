@@ -19,6 +19,8 @@
 "saveError" = "Kaydetme Hatası";
 "ok" = "Tamam";
 "delete" = "Sil";
+"clone" = "Çoğalt";
+"copyName" = "Kopya %@";
 "close" = "Kapat";
 "unableToPreview" = "Bu önizleme oynatılamıyor.";
 "save" = "Kaydet";

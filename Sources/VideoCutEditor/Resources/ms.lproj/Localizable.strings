@@ -19,6 +19,8 @@
 "saveError" = "Ralat penyimpanan";
 "ok" = "OK";
 "delete" = "Padam";
+"clone" = "Gandakan";
+"copyName" = "Salinan %@";
 "close" = "Tutup";
 "unableToPreview" = "Pratonton ini tidak dapat dimainkan.";
 "save" = "Simpan";

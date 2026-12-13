@@ -1,5 +1,7 @@
 /* VideoCutEditor — en */
 "title" = "Cut Highlights";
+"clone" = "Clone";
+"copyName" = "Copy %@";
 "cancel" = "Cancel";
 "cancelExport" = "Cancel Export";
 "playPause" = "Play or pause video";
